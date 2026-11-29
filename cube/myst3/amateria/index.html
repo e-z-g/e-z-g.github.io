@@ -93,6 +93,9 @@ const MEDIA = window.AMAT_MEDIA !== undefined ? window.AMAT_MEDIA : location.hos
 const WJ = await fetch(MEDIA + 'walks/walks.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
 const WALKVIDS = Object.entries(WJ).map(([id, w]) => [id, w.a, w.b, w.h, w.p || 0]);
 // the walk for a move from node a to b (names): [video, heading, played backwards, a, b, pitch]
+setInterval(() => fetch(MEDIA + 'walks/walks.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => {   // new walks while the page is open
+  if (!j) return; for (const [id, w] of Object.entries(j)) if (!WJ[id]) { WJ[id] = w; WALKVIDS.push([id, w.a, w.b, w.h, w.p || 0]); }
+}).catch(() => {}), 300000);
 function walkFor(a, b) {
   for (const [id, x, y, h, p] of WALKVIDS) {
     if (x === a && y === b) return [id, h, false, x, y, p];
@@ -1026,8 +1029,9 @@ function drawMap() {
     for (const s of spots) {
       if (!s.to) continue; const b = posOf(String(num(s.to))); if (!b) continue;
       const [x1, y1] = toMap(a, w, h), [x2, y2] = toMap(b, w, h);
-      c.strokeStyle = s.kind.startsWith('zip') ? 'rgba(64,192,255,.55)' : 'rgba(200,200,200,.45)';
-      c.setLineDash(s.kind.startsWith('zip') ? [4, 3] : []); c.lineWidth = 1;
+      const rd = !s.kind.startsWith('zip') && walkFor(n, s.to);   // a rendered walk: green and thicker
+      c.strokeStyle = s.kind.startsWith('zip') ? 'rgba(64,192,255,.55)' : rd ? 'rgba(80,235,120,.95)' : 'rgba(200,200,200,.3)';
+      c.setLineDash(s.kind.startsWith('zip') ? [4, 3] : []); c.lineWidth = rd ? 2.5 : 1;
       c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
     }
   }
@@ -1061,6 +1065,7 @@ function drawMap() {
     c.strokeStyle = '#fff'; c.lineWidth = 2; c.beginPath(); c.moveTo(x, y); c.lineTo(x + 22 * Math.sin(H), y - 22 * Math.cos(H)); c.stroke();
     c.beginPath(); c.arc(x, y, 7, 0, 7); c.stroke();
   }
+  c.fillStyle = 'rgba(80,235,120,.95)'; c.font = '11px system-ui, sans-serif'; c.fillText(`━ ${WALKVIDS.length} of 156 walks rendered`, 6, 12);
   // the legend and the node under the pointer
   c.fillStyle = 'rgba(230,230,230,.9)'; c.font = '11px system-ui, sans-serif';
   const hv = mapHover || cur;
