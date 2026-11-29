@@ -38,6 +38,7 @@
 <div id="menu">
   <h4>View</h4>
   <button id="lensbtn" title="Plain: a flat view up to 120 degrees, stretched toward the edges as it widens. Panini: from 60 degrees verticals and lines through the middle stay straight while the sides stop stretching (full at 120). Stereographic: from 60 degrees the view eases into a stereographic lens (full at 120), which keeps shapes near true out to the edges; past 120 the fisheye as before">Lens: Panini</button>
+  <button id="fsbtn" title="The page over the whole screen">Full screen: off</button>
   <button id="mapbtn" title="Map of the node layout; double-click it to enlarge">Map: off</button>
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
   <h4>Play</h4>
@@ -1136,6 +1137,12 @@ function setAuto(b) {
   clearTimeout(autoTimer); autoTimer = 0; idleSince = null;
   if (b) { if (here) seen.add(here); autoStep(); }
 }
+{ const fsb = document.getElementById('fsbtn'), de = document.documentElement;
+  const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  if (!(de.requestFullscreen || de.webkitRequestFullscreen)) fsb.style.display = 'none';
+  const upd = () => { fsb.textContent = 'Full screen: ' + (fsEl() ? 'on' : 'off'); dispatchEvent(new Event('resize')); };
+  fsb.onclick = () => { Promise.resolve(fsEl() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : (de.requestFullscreen || de.webkitRequestFullscreen).call(de)).then(upd, upd); menu.classList.remove('open'); };
+  for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
 window.nodeWalk = { go, set auto(b) { setAuto(b); }, get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
