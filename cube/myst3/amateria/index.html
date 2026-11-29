@@ -43,6 +43,7 @@
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
   <h4>Play</h4>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
+  <button id="tonebtn" style="display:none" title="The walks listed in walks/tone.json played tone-matched to the node pictures (H3 renders about 3 levels dark), or as rendered">Colour: as rendered</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
@@ -1167,6 +1168,14 @@ function setAuto(b) {
   fsb.onclick = () => { Promise.resolve(fsEl() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : (de.requestFullscreen || de.webkitRequestFullscreen).call(de)).then(upd, upd); menu.classList.remove('open'); };
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
+let TONE = [], toneOn = false; const toneBtn = document.getElementById('tonebtn');
+fetch(MEDIA + 'walks/tone.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : []).then(j => { TONE = j; if (TONE.length) toneBtn.style.display = ''; }).catch(() => {});
+function setTone(b) {
+  toneOn = b;
+  for (const v of WALKVIDS) { const base = v[0].replace(/_tone$/, ''); if (!TONE.includes(base)) continue; const id = b ? base + '_tone' : base; if (b) WJ[id] = WJ[base]; v[0] = id; }
+  toneBtn.textContent = 'Colour: ' + (b ? `matched (${TONE.length} walks)` : 'as rendered'); prioritise(here);
+}
+toneBtn.onclick = () => setTone(!toneOn);
 window.nodeWalk = { go, set auto(b) { setAuto(b); }, get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get walkFrame() { return walking ? walking.k : null; }, get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
