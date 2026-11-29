@@ -502,15 +502,16 @@ const newTex = () => { const t = new THREE.Texture(); t.flipY = false; t.colorSp
 const ring = Array.from({ length: RING }, newTex), allTex = [];
 // a walk's frames in play order: decoded up to RING - 1 ahead of the one on show into a ring of textures (WebCodecs), or all
 // of them first (the old way)
-function player(src, back, n = N) {
+let ring2 = null; const ringB = () => ring2 || (ring2 = Array.from({ length: RING }, newTex));
+function player(src, back, n = N, rg = ring) {
   const order = [...Array(n).keys()]; if (back) order.reverse();
-  const p = { n, got: [], fed: 0, out: 0, err: null, flushed: false, dec: null, lastOut: performance.now(), close() {} };
+  const p = { ring: rg, n, got: [], fed: 0, out: 0, err: null, flushed: false, dec: null, lastOut: performance.now(), close() {} };
   if (src.blob) {                                        // the old way: every frame first
     p.ready = seekFrames(src.blob, n, { imageOrientation: 'flipY' }).then(bms => { order.forEach((k, i) => { const t = allTex[i] || (allTex[i] = newTex()); if (t.image && t.image.close) t.image.close(); t.image = bms[k]; t.needsUpdate = true; p.got[i] = t; }); }, e => { p.err = e; });
     p.feed = () => {}; return p;
   }
   p.dec = new VideoDecoder({ output: f => { const i = p.out++; p.lastOut = performance.now();
-      createImageBitmap(f, { imageOrientation: 'flipY' }).then(b => { f.close(); const t = ring[i % RING]; if (t.image && t.image.close) t.image.close(); t.image = b; t.needsUpdate = true; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
+      createImageBitmap(f, { imageOrientation: 'flipY' }).then(b => { f.close(); const t = rg[i % RING]; if (t.image && t.image.close) t.image.close(); t.image = b; t.needsUpdate = true; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
     error: e => { p.err = e; } });
   p.dec.configure(src.config);
   p.feed = upto => {
@@ -526,15 +527,15 @@ function player(src, back, n = N) {
 }
 // a move: the walk from here to there played, then there's own picture; with no walk (or walks off), the node
 // traveler's fade
-async function move(s) {
-  const a = here, b = s.to, A = +a.slice(5), B = +b.slice(5);
+async function move(s, from, rg) {
+  const a = from || here, b = s.to, A = +a.slice(5), B = +b.slice(5);
   const leaveShuts = false;
   const w = walksOn ? walkFor(a, b) : null;
   if (!w) return go(b);
   busy = true;
   if (!SRC.has(w[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; want(w[0]); await whenLoaded(w[0]); busyEl.style.display = 'none'; if (!SRC.has(w[0])) { busy = false; return go(b); } }   // a walk that would not load: the fade
   loadNode(shown(b));
-  const p = player(SRC.get(w[0]), w[2], wn(w[0]));
+  const p = player(SRC.get(w[0]), w[2], wn(w[0]), rg);
   walking = { p, to: b, leaveShuts, heading: w[1], k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: w[0], back: w[2], wx: w[3], wy: w[4], quat: w[5] ? quatOf(w[1], w[5]) : null };   // a climb: the sphere turned onto its pitch too
   keepFew(w[0]);
 }
@@ -559,6 +560,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
     walking = null; p.close(); if (w.stalls) console.log('walk held', w.stalls, 'times');
     if (done >= total) loadEl.textContent = `last walk: ${((now - w.tFirst) / 1000).toFixed(2)} s for ${wn(w.vid)} frames (${((wn(w.vid) - 1) / 24).toFixed(2)} at 24 fps), started ${Math.round(w.tFirst - w.tClick)} ms after the click, held ${w.stalls} times` + (wc ? '' : ' (decoded first: no WebCodecs)');
     if (w.leaveShuts) V[401] = 0;
+    if (autoOn && autoHandoff(w)) return;
     go(w.to, true, false).then(() => { wsphere.visible = false; busy = false; });
   }
 }
@@ -1132,16 +1134,35 @@ async function autoStep() {
     const dy = Math.abs(((s.rects[0][1] - yaw) % 360 + 540) % 360 - 180);
     const L = { t: Math.round(performance.now()), from: here, to: s.to, dy: Math.round(dy), planned: !!(s && autoLog.length && autoLog[autoLog.length - 1].next === s.to) }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
     if (dy > 2 || Math.abs(aim(s) - pitch) > 2) await turnTo(s.rects[0][1], aim(s), Math.min(900, 250 + dy * 5));   // the first step, or the view moved by hand
-    if (autoOn && !busy && !walking) {
-      const back = seen.has(s.to); seen.add(s.to);
-      const nx = autoNext(s.to); planned = nx && { from: s.to, s: nx };
-      if (nx) { const w = walkFor(s.to, nx.to); if (w) want(w[0]); }   // loading while this one plays
-      status(`auto-walk: ${num(s.to)}${back ? ' (back)' : ''} · ${seen.size} nodes seen`, 2500);
-      L.next = nx && nx.to; L.moveAt = Math.round(performance.now()); await move(s); L.walking = Math.round(performance.now());
-      if (nx && walking) swing(walking, nx.rects[0][1], aim(nx));
-    }
+    if (autoOn && !busy && !walking) await launch(s, here, L);
   } finally { autoMoving = false; }
   autoTimer = setTimeout(autoStep, 20);
+}
+async function launch(s, from, L, rg) {                      // step s's walk started from node from, the one after it chosen and loaded meanwhile
+  const back = seen.has(s.to); seen.add(s.to);
+  const nx = autoNext(s.to); planned = nx && { from: s.to, s: nx };
+  if (nx) { const w = walkFor(s.to, nx.to); if (w) want(w[0]); }   // loading while this one plays
+  status(`auto-walk: ${num(s.to)}${back ? ' (back)' : ''} · ${seen.size} nodes seen`, 2500);
+  L.next = nx && nx.to; L.moveAt = Math.round(performance.now()); await move(s, from, rg); L.walking = Math.round(performance.now());
+  if (nx && walking && walking.to === s.to) swing(walking, nx.rects[0][1], aim(nx));
+}
+// no stop at the node (the maintainer, 29 November 2026: no pause on the node frames): a walk ending with the next one
+// loaded goes straight into it, the sphere keeping the last frame until the next one's first is decoded (the same node
+// picture, turned with it); the node itself (here, its hotspots, the address) is set behind it, its cube kept hidden.
+// With the next walk not loaded, the usual arrival, and the walk started once it is.
+function autoHandoff(w) {
+  const b = w.to;
+  if (!planned || planned.from !== b) return false;
+  const s = planned.s, nw = walkFor(b, s.to);
+  if (!nw || !SRC.has(nw[0]) || !movesOut(b).includes(s)) return false;
+  planned = null; seen.add(b); walking = null; w.p.close();
+  const L = { t: Math.round(performance.now()), from: b, to: s.to, dy: 0, planned: true, handoff: true }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
+  go(b, true, false).then(() => {
+    if (walking && cubeNow()) cubeNow().visible = false;
+    if (planned) { const x = walkFor(planned.from, planned.s.to); if (x) want(x[0]); }   // the next walk ahead of the node's others again
+  });
+  launch(s, b, L, w.p.ring === ring ? ringB() : ring);   // the other ring: the last frame stays on show until the next walk's first
+  return true;
 }
 function swing(w, h, p) {                                // the view eased round to the next move's hotspot while this walk plays, there as it ends
   const y0 = yaw, p0 = pitch, dy = ((h - y0) % 360 + 540) % 360 - 180;   // in step with the walk's frames (held when it holds)
