@@ -41,6 +41,7 @@
   <button id="mapbtn" title="Map of the node layout; double-click it to enlarge">Map: off</button>
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
   <h4>Play</h4>
+  <button id="autobtn" title="Walk on by itself: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
@@ -1092,7 +1093,54 @@ renderer.setAnimationLoop(() => {
   }
   render(); drawMap();
 });
-window.nodeWalk = { go, get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
+let autoOn = false, autoTimer = 0, autoMoving = false, idleSince = null; const seen = new Set();
+const movesOut = n => (NODES[n] || []).filter(s => s.to && NODES[s.to] && holds(s.cond));
+function autoNext(again = true) {
+  const fresh = movesOut(here).filter(s => !seen.has(s.to));
+  if (fresh.length) {                                    // a node not stood at: a rendered walk first, then a fade, a zip last
+    const rank = s => s.kind.startsWith('zip') ? 2 : walkFor(here, s.to) ? 1 : 1.5, best = Math.min(...fresh.map(rank));
+    const c = fresh.filter(s => rank(s) === best); return c[Math.floor(Math.random() * c.length)];
+  }
+  const prev = new Map([[here, null]]), q = [here];      // none: breadth first to the nearest, its first step taken
+  while (q.length) {
+    const u = q.shift();
+    for (const s of movesOut(u)) {
+      if (prev.has(s.to)) continue; prev.set(s.to, [u, s]);
+      if (!seen.has(s.to)) { let v = s.to; while (prev.get(v)[0] !== here) v = prev.get(v)[0]; return prev.get(v)[1]; }
+      q.push(s.to);
+    }
+  }
+  if (!again) return null;
+  seen.clear(); seen.add(here); status('auto-walk: every node seen, starting over', 3000); return autoNext(false);
+}
+function turnTo(h, p, ms = 700) {                        // the view eased round to the move's hotspot, the short way
+  const y0 = yaw, p0 = pitch, dy = ((h - y0) % 360 + 540) % 360 - 180, t0 = performance.now();
+  return new Promise(res => { const f = () => { const t = Math.min(1, (performance.now() - t0) / ms), e = t * t * (3 - 2 * t);
+    yaw = y0 + dy * e; pitch = p0 + (p - p0) * e; if (t < 1 && autoOn) requestAnimationFrame(f); else res(); }; f(); });
+}
+async function autoStep() {
+  autoTimer = 0; if (!autoOn) return;
+  const t = performance.now();
+  if (autoMoving || busy || walking || closing || inClose || fading || !here) { idleSince = null; autoTimer = setTimeout(autoStep, 250); return; }
+  if (idleSince === null) idleSince = t;
+  if (t - idleSince < 1500) { autoTimer = setTimeout(autoStep, 1500 - (t - idleSince)); return; }
+  idleSince = null; seen.add(here);
+  const s = autoNext();
+  if (!s) { status('auto-walk: no way on from here', 3000); setAuto(false); return; }
+  autoMoving = true;
+  try {
+    await turnTo(s.rects[0][1], Math.max(-30, Math.min(30, s.rects[0][0])));
+    if (autoOn && !busy && !walking) { status(`auto-walk: ${num(s.to)}${seen.has(s.to) ? ' (back)' : ''} · ${seen.size} nodes seen`, 2500); await move(s); }
+  } finally { autoMoving = false; }
+  autoTimer = setTimeout(autoStep, 250);
+}
+function setAuto(b) {
+  autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
+  clearTimeout(autoTimer); autoTimer = 0; idleSince = null;
+  if (b) { if (here) seen.add(here); autoStep(); }
+}
+document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
+window.nodeWalk = { go, set auto(b) { setAuto(b); }, get seen() { return [...seen]; }, get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
