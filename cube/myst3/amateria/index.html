@@ -572,7 +572,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   if (w.T) { const e = now - w.t0; k = Math.max(0, w.k); while (k < NN - 1 && w.T[k + 1] <= e) k++; }   // frame times: by time at every draw
   if (cuT !== null && closing && closing.sphere === w.vid) k = Math.min(NN - 1, Math.round(cuT / closing.T * (NN - 1)));   // tests: the video held with the camera
   if (k > w.k && !p.got[k]) { while (k > w.k && !p.got[k]) k--; w.stalls++; p.nudge && p.nudge(); if (w.T) w.t0 = now - (w.T[Math.min(NN - 1, k + 1)] - 1); else if (ticks === null) w.t0 = now - (k + 0.999) * 1000 / VFPS; }
-  if (k !== w.k) { const before = wmat.uniforms.map.value; w.k = k; wmat.uniforms.map.value = p.got[k]; wmat.uniforms.map2.value = w.blur ? before : p.got[k]; wmat.uniforms.mixv.value = w.blur ? 0.45 : 0; p.feed(k + RING - (w.blur ? 3 : 1)); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
+  if (k !== w.k) { const before = wmat.uniforms.map.value; w.k = k; wmat.uniforms.map.value = p.got[k]; wmat.uniforms.map2.value = w.blur ? (p.got[k - 1] || before) : p.got[k]; wmat.uniforms.mixv.value = w.blur ? 0.45 : 0; p.feed(k + RING - (w.blur ? 3 : 1)); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
   if (w.k === NN - 1 && now - w.shownAt >= (w.T ? w.T[NN - 1] - w.T[NN - 2] : 1000 / VFPS) - 1) {
     if (w.done) { walking = null; p.close(); w.done(); return; }
     walking = null; p.close(); if (w.stalls) console.log('walk held', w.stalls, 'times');
@@ -1161,8 +1161,9 @@ function takeStep(from) {                                // the route's first st
 let pre = null;                                          // { id, rg, back, p }
 function prepNext() {
   const w = walking;
-  if (!autoOn || !w || w.t0 === null || !w.p.ring || !route.length || route[0].from !== w.to) return;
-  const nw = walkFor(route[0].from, route[0].s.to); if (!nw || !SRC.has(nw[0])) return;
+  const nx = zipChain ? zipChain[0] : autoOn ? route[0] : null;   // a zip's next walk, or auto-walk's
+  if (!nx || !w || w.t0 === null || !w.p.ring || nx.from !== w.to) return;
+  const nw = walkFor(nx.from, nx.s.to); if (!nw || !SRC.has(nw[0])) return;
   const rg = w.p.ring === ring ? ringB() : ring;
   if (pre && pre.id === nw[0] && pre.rg === rg && pre.back === nw[2]) return;
   if (pre) pre.p.close();
@@ -1255,8 +1256,13 @@ async function zipTo(z, a) {
   if (!path) return zipRush(z);
   busy = true;
   zipChain = path.slice(); zipWant();
-  const w0 = walkFor(a, path[0].s.to);
-  if (!SRC.has(w0[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading the walks there…'; await whenLoaded(w0[0]); busyEl.style.display = 'none'; if (!SRC.has(w0[0])) { endZip(); busy = false; return zipRush(z); } }
+  const ids = path.map(st => walkFor(st.from, st.s.to)[0]);   // every walk of it loaded first: at 5 times one plays in under half a second
+  for (let i = 0; i < ids.length; i++) if (!SRC.has(ids[i])) {
+    busyEl.style.display = 'block'; busyEl.textContent = `loading the walks there… ${i + 1} of ${ids.length}`;
+    await whenLoaded(ids[i]);
+    if (!SRC.has(ids[i])) { busyEl.style.display = 'none'; endZip(); busy = false; return zipRush(z); }
+  }
+  busyEl.style.display = 'none';
   await turnQuick(path[0].s.rects[0][1], aim(path[0].s), 350);
   zipChain.shift(); speedMul = ZIPX; status(`zip: ${path.length} walk${path.length > 1 ? 's' : ''} at ${ZIPX} times`, 2000);
   await move(path[0].s, a);
