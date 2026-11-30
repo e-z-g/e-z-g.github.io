@@ -51,7 +51,7 @@
   <h4>Checking</h4>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
   <button id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
-  <button id="fpsbtn" title="Draw the view at the walks' rate (30 for walks at 15: two draws a frame), or as fast as the screen goes">Frame rate: full</button>
+  <button id="fpsbtn" title="How often the view is drawn: 20, 16 or 24 times a second, or as fast as the screen goes; a walk shows the frame due at each draw">Frame rate: 20 fps</button>
   <div class="info" id="fovtxt"></div>
   <div class="info" id="load">loading…</div>
   <div class="info" id="moves"></div>
@@ -1298,8 +1298,13 @@ function setAuto(b) {
   fsb.onclick = () => { Promise.resolve(fsEl() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : (de.requestFullscreen || de.webkitRequestFullscreen).call(de)).then(upd, upd); menu.classList.remove('open'); };
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
 { const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 24: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
-  rb.onclick = () => { VFPS = { 20: 15, 15: 24, 24: 20 }[VFPS] || 20; DFPS = VFPS === 15 ? 30 : VFPS; lastSlot = -1; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
-  show(); }
+  rb.onclick = () => { VFPS = { 20: 15, 15: 24, 24: 20 }[VFPS] || 20; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
+  // the frame rate on its own (the maintainer, 30 November 2026: 20 should be available, and try 16): the view drawn
+  // 20, 16, 24 times a second or as fast as the screen goes, kept in localStorage; a walk's frame chosen by its time
+  const fb = document.getElementById('fpsbtn'); let FR = +(localStorage.getItem('amatFrameRate') ?? 20);
+  const setFR = v => { FR = v; cap = v > 0; if (cap) DFPS = v; lastSlot = -1; localStorage.setItem('amatFrameRate', v); show(); };
+  fb.onclick = () => setFR({ 20: 16, 16: 0, 0: 24, 24: 20 }[FR] ?? 20);
+  setFR(FR); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
 let CMP = null, cmpOn = false; const cmpBtn = document.getElementById('cmpbtn');
 const showCmp = () => { if (CMP) cmpBtn.textContent = `${CMP.name}: ${cmpOn ? CMP.b : CMP.a} (${Object.keys(CMP.walks).length} walks)`; };
