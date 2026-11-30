@@ -7,7 +7,8 @@ each kept step to the target), their number from the walk's length over the targ
     python thin_travel.py VIDEO.mp4 TRAVEL.txt --step 0.073 [--frames 39] --out OUT.mp4 [--pad 4]
 
 TRAVEL.txt holds the steps' lengths, space separated (frame 0 to 1, 1 to 2, ...). OUT.mp4 is the kept frames at 24 a
-second, every frame a keyframe, the last repeated --pad times (as the viewers want), tagged BT.601. Prints the frames
+second, every frame a keyframe, the last repeated --pad times (as the walk viewer wants; 0 for the walking pages), tagged
+BT.601. A walk longer than its frames allow at --step keeps every frame. Prints the frames
 kept and the kept steps' lengths.
 """
 import argparse, subprocess
@@ -35,7 +36,7 @@ def main():
     a = ap.parse_args()
     t = np.array([float(x) for x in open(a.travel).read().split()])[:a.frames - 1]
     s = np.concatenate([[0], np.cumsum(t)])
-    m = max(1, round(s[-1] / a.step))
+    m = min(len(s) - 1, max(1, round(s[-1] / a.step)))     # a walk longer than its frames allow keeps them all (it plays faster)
     idx = choose(s, m)
     steps = np.diff(s[idx])
     print(f'{len(idx)} of {len(s)} frames kept for {s[-1]:.3f} eye heights at {a.step} a frame: {idx}')
