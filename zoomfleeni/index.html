@@ -614,7 +614,7 @@
     <a href="../">More tools</a>.
     <!-- one up with every commit that changes the maker, so a phone shows which is live;
          sprites.js is loaded under the same number -->
-    Version 176.
+    Version 177.
   </footer>
 </div>
 
@@ -1101,6 +1101,14 @@ function variantsFor(kind, build, pose = REST, seat = null) {
   if (!(w && w[10]) && build.nose.borrowed !== build.eyes.borrowed) {
     const [nose] = out.splice(out.findIndex(p => p.name === 'nose'), 1);
     out.splice(out.findIndex(p => p.name === 'eyes') + 1, 0, nose);
+  }
+  // A Fleen's snout is part of its body, under its own nose. With Zoombini
+  // eyes it goes over them, as a Zoombini's nose does, and fills the
+  // notch that a Zoombini's nose covers in the sunglasses (Sam): the body,
+  // then the eyes, then the snout (the exporter's `snout`) and the nose.
+  if (kind === 'fleen' && build.eyes.borrowed && !build.nose.borrowed && !build.nose.none && !(w && w[10])) {
+    const body = out.find(p => p.name === 'body').v;
+    if (body.snout) out.splice(out.findIndex(p => p.name === 'eyes') + 1, 0, { name: 'snout', v: body.snout });
   }
   // borrowed hair with a piece hanging behind the head (the horned helmet's
   // downward braid) paints that piece before the body, which hides it
