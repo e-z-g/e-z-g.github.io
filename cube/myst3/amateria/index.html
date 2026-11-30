@@ -51,7 +51,7 @@
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
   <h4>Checking</h4>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
-  <button id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
+  <button style="display:none" id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
   <button id="fpsbtn" title="Full: drawn as fast as the screen goes, every walk timed to one walking speed. 20, 16, 24: drawn that often, every walk frame once a draw at the walk's own speed">Frame rate: full</button>
   <div class="info" id="fovtxt"></div>
   <div class="info" id="load">loading…</div>
@@ -937,7 +937,6 @@ document.getElementById('show').onclick = () => { spotMode = (spotMode + 1) % 4;
 addEventListener('keydown', e => {
   if (e.key === 'h' || e.key === 'H') { spotMode = (spotMode + 1) % 4; drawSpots(here); }
   if (e.key === 'm' || e.key === 'M') toggleMap();
-  if (e.key === 'l' || e.key === 'L') toggleLayout();
   if (e.key === 'f' || e.key === 'F') toggleSeams();
   if (e.key === '+' || e.key === '=') fov = Math.max(FOV_MIN, fov / 1.25);
   if (e.key === '-' || e.key === '_') fov = Math.min(fovMax(), fov * 1.25);
