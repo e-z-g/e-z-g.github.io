@@ -44,13 +44,14 @@
   <h4>Play</h4>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
   <button id="tonebtn" style="display:none" title="The walks listed in walks/tone.json played tone-matched to the node pictures (H3 renders about 3 levels dark), or as rendered">Colour: as rendered</button>
+  <button id="ratebtn" title="How fast the walks play: 24 frames a second (smoothest, quickest), 20, or 15 (as the game's movies; slowest, most judder)">Walk rate: 24 fps</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
   <h4>Checking</h4>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
   <button id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
-  <button id="fpsbtn" title="Draw the view at 30 frames a second (two draws for each of the walks' 15), or as fast as the screen goes">Frame rate: 30 fps</button>
+  <button id="fpsbtn" title="Draw the view at the walks' rate (30 for walks at 15: two draws a frame), or as fast as the screen goes">Frame rate: 24 fps</button>
   <div class="info" id="fovtxt"></div>
   <div class="info" id="load">loading…</div>
   <div class="info" id="moves"></div>
@@ -357,7 +358,7 @@ function render() {
 // a walk is decoded as it plays (WebCodecs), forward or backward, a few frames ahead: nothing waits on a click,
 // and only a handful of frames sit on the graphics card. Close-ups (640x360) are decoded whole as they load.
 // Where WebCodecs is missing, each walk's frames are decoded by seeking a video element, as the walk viewer does.
-const VFPS = 15, DFPS = 30, N = 22, RING = 10;              // walks at 15 a second (as the game's movies), the view capped at 30
+let VFPS = +(localStorage.getItem('amatWalkRate') || 24), DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walks' rate (Walk rate: 24, 20 or 15), the view capped at DFPS
 // each walk's frame count, by its length (22 or 39; walks/frames.json, from toho_finish.py); 22 where not listed
 let WN = WJ; const WNready = Promise.resolve();
 const wn = id => (WN[id] && WN[id].n) || N;                     // RING: frames decoded and on the card at once (the one on show, those ahead)
@@ -869,7 +870,7 @@ function stepDoor(now) {
   opening = null; V[401] = o.back ? 0 : 1; here = null;
   go(o.node, false, false).then(() => { panelDoor.visible = false; if (openCube) { scene.remove(openCube); openCube.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); }); openCube = null; } drawSpots(here); if (o.res) o.res(); else busy = false; });
 }
-document.getElementById('fpsbtn').onclick = () => { cap = !cap; lastSlot = -1; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? '30 fps' : 'full'); };
+document.getElementById('fpsbtn').onclick = () => { cap = !cap; lastSlot = -1; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
 document.getElementById('sndbtn').onclick = () => { soundOn = !soundOn; document.getElementById('sndbtn').textContent = 'Sound: ' + (soundOn ? 'on' : 'off'); };
 document.getElementById('doorbtn').onclick = () => { doorMode = DOORMODES[(DOORMODES.indexOf(doorMode) + 1) % 3]; document.getElementById('doorbtn').textContent = 'Door: ' + DOORLABEL[doorMode]; };
 document.getElementById('lensbtn').onclick = () => { lens = { plain: 'panini', panini: 'stereo', stereo: 'plain' }[lens]; document.getElementById('lensbtn').textContent = 'Lens: ' + { plain: 'plain', panini: 'Panini', stereo: 'stereographic' }[lens]; look(); };
@@ -1227,6 +1228,9 @@ function setAuto(b) {
   const upd = () => { fsb.textContent = 'Full screen: ' + (fsEl() ? 'on' : 'off'); dispatchEvent(new Event('resize')); };
   fsb.onclick = () => { Promise.resolve(fsEl() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : (de.requestFullscreen || de.webkitRequestFullscreen).call(de)).then(upd, upd); menu.classList.remove('open'); };
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
+{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk rate: ${VFPS} fps`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
+  rb.onclick = () => { VFPS = { 24: 20, 20: 15, 15: 24 }[VFPS] || 24; DFPS = VFPS === 15 ? 30 : VFPS; lastSlot = -1; localStorage.setItem('amatWalkRate', VFPS); show(); };
+  show(); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
 let TONE = [], toneOn = false; const toneBtn = document.getElementById('tonebtn');
 fetch(MEDIA + 'walks/tone.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : []).then(j => { TONE = j; if (TONE.length) toneBtn.style.display = ''; }).catch(() => {});
