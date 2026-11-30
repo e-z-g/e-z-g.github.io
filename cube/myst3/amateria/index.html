@@ -51,7 +51,7 @@
   <h4>Checking</h4>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
   <button id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
-  <button id="fpsbtn" title="How often the view is drawn: 20, 16 or 24 times a second, or as fast as the screen goes; a walk shows the frame due at each draw">Frame rate: 20 fps</button>
+  <button id="fpsbtn" title="Full: drawn as fast as the screen goes, every walk timed to one walking speed. 20, 16, 24: drawn that often, every walk frame once a draw at the walk's own speed">Frame rate: full</button>
   <div class="info" id="fovtxt"></div>
   <div class="info" id="load">loading…</div>
   <div class="info" id="moves"></div>
@@ -416,6 +416,10 @@ let queue = [], total = 0, done = 0, bytes = 0, running = 0; const inflight = ne
 // the card): no more than the view draws, DFPS a second when capped, else 30, chosen evenly by their times; only those
 // decoded (every frame is a key frame)
 function walkPlan(id, n, back) {
+  // with the view capped (20, 16, 24 a second), every frame once a draw at the walk's own speed: frame times there
+  // beat against the draws (frames held and skipped, measured with mv3d/pc/display_sim.py, 30 November 2026); a zip
+  // keeps its times (its speed is the point, and its blur hides the beat)
+  if (cap && speedMul === 1) return { idx: null, T: null, oneEach: true, key: 'each' };
   const T = walkTimes(id, n, back); if (!T) return null;
   const gap = 1000 / (cap ? DFPS : 30) - 2, idx = [0];
   for (let k = 1; k < n - 1; k++) if (T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
@@ -565,7 +569,7 @@ async function move(s, from, rg) {
   loadNode(shown(b));
   const plan = walkPlan(w[0], wn(w[0]), w[2]), pp = takePre(w[0], rg, w[2], plan), p = pp || player(SRC.get(w[0]), w[2], wn(w[0]), rg, plan && plan.idx);
   walking = { p, to: b, leaveShuts, heading: w[1], k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: w[0], back: w[2], prepared: !!pp, wx: w[3], wy: w[4], quat: w[5] ? quatOf(w[1], w[5]) : null };   // a climb: the sphere turned onto its pitch too
-  keepFew(w[0]); walking.T = plan ? plan.T : null;
+  keepFew(w[0]); walking.T = plan ? plan.T : null; walking.oneEach = !!(plan && plan.oneEach);
 }
 function stepWalk(now, ticks) {                           // ticks: render ticks since the last (24 fps mode), else null
   const w = walking; if (!w) return;
@@ -579,19 +583,19 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
     wmat.uniforms.map.value = p.got[0]; wmat.uniforms.mixv.value = 0; wsphere.visible = true; if (cubeNow()) cubeNow().visible = false; dropFade();
     return;
   }
-  const NN = p.n; if (ticks !== null) { w.tk = (w.tk || 0) + ticks; const f = Math.floor(w.tk * VFPS / DFPS); ticks = f - (w.tkd || 0); w.tkd = f; }   // draws counted, a walk frame every DFPS / VFPS of them
+  const NN = p.n; if (ticks !== null && !w.oneEach) { w.tk = (w.tk || 0) + ticks; const f = Math.floor(w.tk * VFPS / DFPS); ticks = f - (w.tkd || 0); w.tkd = f; }   // draws counted, a walk frame every DFPS / VFPS of them
   let k = ticks === null ? Math.min(NN - 1, Math.floor((now - w.t0) / 1000 * VFPS)) : Math.min(NN - 1, w.k + ticks);
   if (w.T) { const e = now - w.t0; k = Math.max(0, w.k); while (k < NN - 1 && w.T[k + 1] <= e) k++; }   // frame times: by time at every draw
   if (cuT !== null && closing && closing.sphere === w.vid) k = Math.min(NN - 1, Math.round(cuT / closing.T * (NN - 1)));   // tests: the video held with the camera
   if (k > w.k && !p.got[k]) { while (k > w.k && !p.got[k]) k--; w.stalls++; p.nudge && p.nudge(); if (w.T) w.t0 = now - (w.T[Math.min(NN - 1, k + 1)] - 1); else if (ticks === null) w.t0 = now - (k + 0.999) * 1000 / VFPS; }
   if (k !== w.k) { const before = wmat.uniforms.map.value; w.k = k; wmat.uniforms.map.value = p.got[k]; wmat.uniforms.map2.value = w.blur ? (p.got[k - 1] || before) : p.got[k]; wmat.uniforms.mixv.value = w.blur ? 0.45 : 0; p.feed(k + RING - (w.blur ? 3 : 1)); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
-  if (w.k === NN - 1 && now - w.shownAt >= (w.T ? w.T[NN - 1] - w.T[NN - 2] : 1000 / VFPS) - 1) {
+  if (w.k === NN - 1 && now - w.shownAt >= (w.T ? w.T[NN - 1] - w.T[NN - 2] : 1000 / (w.oneEach ? DFPS : VFPS)) - 1) {
     if (w.done) { walking = null; p.close(); w.done(); return; }
     walking = null; p.close(); if (w.stalls) console.log('walk held', w.stalls, 'times');
     if (done >= total) loadEl.textContent = `last walk: ${((now - w.tFirst) / 1000).toFixed(2)} s for ${wn(w.vid)} frames (${((wn(w.vid) - 1) / 24).toFixed(2)} at 24 fps), started ${Math.round(w.tFirst - w.tClick)} ms after the click, held ${w.stalls} times` + (wc ? '' : ' (decoded first: no WebCodecs)');
     if (w.leaveShuts) V[401] = 0;
     const zc = zipChain; if ((zc && zipHandoff(w)) || (!zc && autoOn && autoHandoff(w))) {   // the next walk's frame 0 is this one's last (both the node's picture): it starts at frame 1, in this same draw
-      stepWalk(now, ticks); if (walking && walking.k === 0) { walking.t0 -= walking.T ? walking.T[1] : 1000 / VFPS; stepWalk(now, ticks === null ? null : Math.round(DFPS / VFPS)); } return;
+      stepWalk(now, ticks); if (walking && walking.k === 0) { walking.t0 -= walking.T ? walking.T[1] : 1000 / VFPS; stepWalk(now, ticks === null ? null : walking.oneEach ? 1 : Math.round(DFPS / VFPS)); } return;
     }
     go(w.to, true, false).then(() => { wsphere.visible = false; busy = false; });
   }
@@ -1239,7 +1243,7 @@ function swing(w, h, p) {                                // the view eased round
     if (!autoOn && speedMul === 1) return;
     if (walking !== w) { if (!walking) { yaw = y0 + dy; pitch = p; } return; }
     if (w.t0 !== null && w.k >= 0) {                     // the frame shown, and the way to the next once it is decoded
-      const N = w.p.n - 1, frac = w.k < N && w.p.got[w.k + 1] ? Math.min(1, (performance.now() - (w.shownAt || w.t0)) * VFPS / 1000) : 0;
+      const N = w.p.n - 1, frac = w.k < N && w.p.got[w.k + 1] ? Math.min(1, (performance.now() - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0;
       const t = w.T ? Math.min(1, Math.max(0, (performance.now() - w.t0) / w.T[N])) : Math.min(1, (w.k + frac) / N), e = t * t * (3 - 2 * t); yaw = y0 + dy * e; pitch = p0 + (p - p0) * e;
       prepNext();
     }
@@ -1319,11 +1323,12 @@ function setAuto(b) {
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
 { const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 24: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
   rb.onclick = () => { VFPS = { 20: 15, 15: 24, 24: 20 }[VFPS] || 20; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
-  // the frame rate on its own (the maintainer, 30 November 2026: 20 should be available, and try 16): the view drawn
-  // 20, 16, 24 times a second or as fast as the screen goes, kept in localStorage; a walk's frame chosen by its time
-  const fb = document.getElementById('fpsbtn'); let FR = +(localStorage.getItem('amatFrameRate') ?? 20);
-  const setFR = v => { FR = v; cap = v > 0; if (cap) DFPS = v; lastSlot = -1; localStorage.setItem('amatFrameRate', v); show(); };
-  fb.onclick = () => setFR({ 20: 16, 16: 0, 0: 24, 24: 20 }[FR] ?? 20);
+  // the frame rate on its own (the maintainer, 30 November 2026: 20 should be available, and try 16): full (the
+  // default since the beat was measured: walks timed to one speed) or 20, 16, 24 a second (every frame once a draw, the
+  // walk's own speed), kept in localStorage
+  const fb = document.getElementById('fpsbtn'); let FR = +(localStorage.getItem('amatFrameRate2') ?? 0);
+  const setFR = v => { FR = v; cap = v > 0; if (cap) DFPS = v; lastSlot = -1; localStorage.setItem('amatFrameRate2', v); show(); };
+  fb.onclick = () => setFR({ 0: 20, 20: 16, 16: 24, 24: 0 }[FR] ?? 0);
   setFR(FR); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
 let CMP = null, cmpOn = false; const cmpBtn = document.getElementById('cmpbtn');
