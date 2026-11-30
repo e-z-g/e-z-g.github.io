@@ -43,6 +43,7 @@
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
   <h4>Play</h4>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
+  <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
   <button id="ratebtn" title="How fast you walk: fast (1.1 eye heights a second), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
@@ -1134,6 +1135,11 @@ renderer.setAnimationLoop(() => {
   render(); drawMap();
 });
 let autoOn = false, autoTimer = 0, autoMoving = false; const seen = new Set();
+// (the maintainer, 30 November 2026: free look during auto-walk as an option; start with the walk nearest the way
+// faced) freeLook: the view left to the hand, no turn on the spot or swing; startYaw: the view's heading when auto-walk
+// was turned on, its first step the rendered walk out of here whose hotspot is nearest it
+let freeLook = localStorage.getItem('amatAutoLook') === 'free', startYaw = null;
+const off = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180);
 const movesOut = n => (NODES[n] || []).filter(s => s.to && NODES[s.to] && holds(s.cond) && !s.kind.startsWith('zip') && walkFor(n, s.to));   // rendered walks only
 function autoNext(from, S) {                             // the step from node from by the rule, S the nodes stood at
   const fresh = movesOut(from).filter(s => !S.has(s.to));
@@ -1159,6 +1165,10 @@ function plan(from) {
   for (const r of route) { if (r.over) { S.clear(); S.add(r.from); } S.add(r.s.to); f = r.s.to; }
   while (route.length < LOOK) {
     let over = false, s = autoNext(f, S);
+    if (startYaw !== null && !route.length && f === from) {   // the first step: the walk nearest the way faced
+      const ms = movesOut(from); if (ms.length) s = ms.reduce((b, m) => off(m.rects[0][1], startYaw) < off(b.rects[0][1], startYaw) ? m : b);
+      startYaw = null;
+    }
     if (!s) { S.clear(); S.add(f); over = true; s = autoNext(f, S); }
     if (!s) break;
     route.push({ from: f, s, over }); S.add(s.to); f = s.to;
@@ -1209,7 +1219,7 @@ async function autoStep() {
   try {
     const dy = Math.abs(((s.rects[0][1] - yaw) % 360 + 540) % 360 - 180);
     const L = { t: Math.round(performance.now()), from: here, to: s.to, dy: Math.round(dy) }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
-    if (dy > 2 || Math.abs(aim(s) - pitch) > 2) await turnTo(s.rects[0][1], aim(s), Math.min(900, 250 + dy * 5));   // the first step, or the view moved by hand
+    if (!freeLook && (dy > 2 || Math.abs(aim(s) - pitch) > 2)) await turnTo(s.rects[0][1], aim(s), Math.min(900, 250 + dy * 5));   // the first step, or the view moved by hand
     if (autoOn && !busy && !walking) await launch(s, here, L);
   } finally { autoMoving = false; }
   autoTimer = setTimeout(autoStep, 20);
@@ -1220,7 +1230,7 @@ async function launch(s, from, L, rg) {                  // step s's walk starte
   status(`auto-walk: ${num(s.to)}${back ? ' (back)' : ''} · ${seen.size} nodes seen`, 2500);
   L.next = nx && nx.to; L.ahead = route.map(r => { const w = walkFor(r.from, r.s.to); return w && SRC.has(w[0]) ? 1 : 0; }).join('');
   L.moveAt = Math.round(performance.now()); await move(s, from, rg); L.walking = Math.round(performance.now()); L.pre = !!(walking && walking.prepared);
-  if (nx && walking && walking.to === s.to) swing(walking, nx.rects[0][1], aim(nx));
+  if (nx && walking && walking.to === s.to) swing(walking, nx.rects[0][1], aim(nx), !freeLook);
 }
 // no stop at the node (the maintainer, 29 November 2026: no pause on the node frames): a walk ending with the next one
 // loaded goes straight into it, the sphere keeping the last frame until the next one's first is decoded (the same node
@@ -1237,14 +1247,14 @@ function autoHandoff(w) {
   launch(s, b, L, w.p.ring === ring ? ringB() : ring);   // the other ring: the last frame stays on show until the next walk's first
   return true;
 }
-function swing(w, h, p) {                                // the view eased round to the next move's hotspot while this walk plays, there as it ends
+function swing(w, h, p, steer = true) {              // the view eased round to the next move's hotspot while this walk plays, there as it ends (steer false: the view left alone, only the next walk readied)
   const y0 = yaw, p0 = pitch, dy = ((h - y0) % 360 + 540) % 360 - 180;   // in step with the walk's frames (held when it holds)
   const f = () => {
     if (!autoOn && speedMul === 1) return;
-    if (walking !== w) { if (!walking) { yaw = y0 + dy; pitch = p; } return; }
+    if (walking !== w) { if (!walking && steer) { yaw = y0 + dy; pitch = p; } return; }
     if (w.t0 !== null && w.k >= 0) {                     // the frame shown, and the way to the next once it is decoded
       const N = w.p.n - 1, frac = w.k < N && w.p.got[w.k + 1] ? Math.min(1, (performance.now() - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0;
-      const t = w.T ? Math.min(1, Math.max(0, (performance.now() - w.t0) / w.T[N])) : Math.min(1, (w.k + frac) / N), e = t * t * (3 - 2 * t); yaw = y0 + dy * e; pitch = p0 + (p - p0) * e;
+      const t = w.T ? Math.min(1, Math.max(0, (performance.now() - w.t0) / w.T[N])) : Math.min(1, (w.k + frac) / N), e = t * t * (3 - 2 * t); if (steer) { yaw = y0 + dy * e; pitch = p0 + (p - p0) * e; }
       prepNext();
     }
     requestAnimationFrame(f);
@@ -1313,7 +1323,7 @@ async function zipRush(z) {                              // no walks there: turn
 function setAuto(b) {
   autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
   clearTimeout(autoTimer); autoTimer = 0; route = []; if (pre) { pre.p.close(); pre = null; }
-  if (b) { if (here) seen.add(here); autoStep(); } else if (here) prioritise(here);
+  if (b) { if (here) seen.add(here); startYaw = yaw; autoStep(); } else if (here) prioritise(here);
 }
 { const fsb = document.getElementById('fsbtn'), de = document.documentElement;
   const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
@@ -1331,6 +1341,8 @@ function setAuto(b) {
   fb.onclick = () => setFR({ 0: 20, 20: 16, 16: 24, 24: 0 }[FR] ?? 0);
   setFR(FR); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
+{ const lb = document.getElementById('lookbtn'), show = () => lb.textContent = 'Auto-walk view: ' + (freeLook ? 'free' : 'turned');
+  lb.onclick = () => { freeLook = !freeLook; localStorage.setItem('amatAutoLook', freeLook ? 'free' : 'turned'); show(); }; show(); }
 let CMP = null, cmpOn = false; const cmpBtn = document.getElementById('cmpbtn');
 const showCmp = () => { if (CMP) cmpBtn.textContent = `${CMP.name}: ${cmpOn ? CMP.b : CMP.a} (${Object.keys(CMP.walks).length} walks)`; };
 fetch(MEDIA + 'walks/compare.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => {
@@ -1344,7 +1356,7 @@ function setCmp(b) {
   showCmp(); prioritise(here);
 }
 cmpBtn.onclick = () => { if (CMP) setCmp(!cmpOn); };
-window.nodeWalk = { go, set auto(b) { setAuto(b); }, get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
+window.nodeWalk = { go, set auto(b) { setAuto(b); }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
