@@ -411,6 +411,18 @@ let soundOn = true;
 // the close-ups made as 360 moves (doors/sphere_<id>.mp4); their tracked versions are no longer loaded
 const SPHERE = {};
 let queue = [], total = 0, done = 0, bytes = 0, running = 0; const inflight = new Set(), used = [];
+// the frames a walk shows (the maintainer, 30 November 2026: pausing at every node again once every frame was kept and
+// timed: a short walk went through its 39 frames of 2560x1280 in under a second, more than a device decodes and puts on
+// the card): no more than the view draws, DFPS a second when capped, else 30, chosen evenly by their times; only those
+// decoded (every frame is a key frame)
+function walkPlan(id, n, back) {
+  const T = walkTimes(id, n, back); if (!T) return null;
+  const gap = 1000 / (cap ? DFPS : 30) - 2, idx = [0];
+  for (let k = 1; k < n - 1; k++) if (T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
+  if (idx.length > 1 && T[n - 1] - T[idx[idx.length - 1]] < gap / 2) idx.pop();
+  idx.push(n - 1);
+  return { idx, T: idx.map(k => T[k]), key: idx.join(',') };
+}
 function walkTimes(id, n, back) {                       // ms from a walk's start to each of its frames, in play order
   const e = WJ[id];
   if (!e || !e.st || e.st.length !== n || !e.len) return null;
@@ -518,8 +530,8 @@ const ring = Array.from({ length: RING }, newTex), allTex = [];
 // a walk's frames in play order: decoded up to RING - 1 ahead of the one on show into a ring of textures (WebCodecs), or all
 // of them first (the old way)
 let ring2 = null; const ringB = () => ring2 || (ring2 = Array.from({ length: RING }, newTex));
-function player(src, back, n = N, rg = ring) {
-  const order = [...Array(n).keys()]; if (back) order.reverse();
+function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these frames (play order), all key frames
+  let order = [...Array(n).keys()]; if (back) order.reverse(); if (idx) { order = idx.map(k => order[k]); n = order.length; }
   const p = { ring: rg, n, got: [], fed: 0, out: 0, err: null, flushed: false, dec: null, lastOut: performance.now(), close() {} };
   if (src.blob) {                                        // the old way: every frame first
     p.ready = seekFrames(src.blob, n, { imageOrientation: 'flipY' }).then(bms => { order.forEach((k, i) => { const t = allTex[i] || (allTex[i] = newTex()); if (t.image && t.image.close) t.image.close(); t.image = bms[k]; t.needsUpdate = true; p.got[i] = t; }); }, e => { p.err = e; });
@@ -551,9 +563,9 @@ async function move(s, from, rg) {
   busy = true;
   if (!SRC.has(w[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; want(w[0]); await whenLoaded(w[0]); busyEl.style.display = 'none'; if (!SRC.has(w[0])) { busy = false; return go(b); } }   // a walk that would not load: the fade
   loadNode(shown(b));
-  const pp = takePre(w[0], rg, w[2]), p = pp || player(SRC.get(w[0]), w[2], wn(w[0]), rg);
+  const plan = walkPlan(w[0], wn(w[0]), w[2]), pp = takePre(w[0], rg, w[2], plan), p = pp || player(SRC.get(w[0]), w[2], wn(w[0]), rg, plan && plan.idx);
   walking = { p, to: b, leaveShuts, heading: w[1], k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: w[0], back: w[2], prepared: !!pp, wx: w[3], wy: w[4], quat: w[5] ? quatOf(w[1], w[5]) : null };   // a climb: the sphere turned onto its pitch too
-  keepFew(w[0]); walking.T = walkTimes(w[0], p.n, w[2]);
+  keepFew(w[0]); walking.T = plan ? plan.T : null;
 }
 function stepWalk(now, ticks) {                           // ticks: render ticks since the last (24 fps mode), else null
   const w = walking; if (!w) return;
@@ -1165,13 +1177,15 @@ function prepNext() {
   if (!nx || !w || w.t0 === null || !w.p.ring || nx.from !== w.to) return;
   const nw = walkFor(nx.from, nx.s.to); if (!nw || !SRC.has(nw[0])) return;
   const rg = w.p.ring === ring ? ringB() : ring;
-  if (pre && pre.id === nw[0] && pre.rg === rg && pre.back === nw[2]) return;
-  if (pre) pre.p.close();
-  pre = { id: nw[0], rg, back: nw[2], p: player(SRC.get(nw[0]), nw[2], wn(nw[0]), rg) };
+  if (pre && !(pre.id === nw[0] && pre.rg === rg && pre.back === nw[2])) { pre.p.close(); pre = null; }
+  const plan = walkPlan(nw[0], wn(nw[0]), nw[2]), key = plan ? plan.key : '';
+  if (pre && pre.key !== key) { pre.p.close(); pre = null; }
+  if (pre) return;
+  pre = { id: nw[0], rg, back: nw[2], key, p: player(SRC.get(nw[0]), nw[2], wn(nw[0]), rg, plan && plan.idx) };
 }
-takePre = (id, rg, back) => {                            // move(): the player made ahead, if it is this walk's; any other one stopped
+takePre = (id, rg, back, plan) => {                            // move(): the player made ahead, if it is this walk's; any other one stopped
   const q = pre; pre = null; if (!q) return null;
-  if (q.id === id && q.rg === (rg || ring) && q.back === back) return q.p;
+  if (q.id === id && q.rg === (rg || ring) && q.back === back && q.key === (plan ? plan.key : '')) return q.p;
   q.p.close(); return null;
 };
 function turnTo(h, p, ms = 700) {                        // the view eased round to the move's hotspot, the short way
