@@ -44,14 +44,14 @@
   <h4>Play</h4>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
   <button id="tonebtn" style="display:none" title="The walks listed in walks/tone.json played tone-matched to the node pictures (H3 renders about 3 levels dark), or as rendered">Colour: as rendered</button>
-  <button id="ratebtn" title="How fast the walks play: 24 frames a second (smoothest, quickest), 20, or 15 (as the game's movies; slowest, most judder)">Walk rate: 24 fps</button>
+  <button id="ratebtn" title="How fast you walk: fast (1.1 eye heights a second), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
   <h4>Checking</h4>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
   <button id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
-  <button id="fpsbtn" title="Draw the view at the walks' rate (30 for walks at 15: two draws a frame), or as fast as the screen goes">Frame rate: 24 fps</button>
+  <button id="fpsbtn" title="Draw the view at the walks' rate (30 for walks at 15: two draws a frame), or as fast as the screen goes">Frame rate: full</button>
   <div class="info" id="fovtxt"></div>
   <div class="info" id="load">loading…</div>
   <div class="info" id="moves"></div>
@@ -358,7 +358,7 @@ function render() {
 // a walk is decoded as it plays (WebCodecs), forward or backward, a few frames ahead: nothing waits on a click,
 // and only a handful of frames sit on the graphics card. Close-ups (640x360) are decoded whole as they load.
 // Where WebCodecs is missing, each walk's frames are decoded by seeking a video element, as the walk viewer does.
-let VFPS = +(localStorage.getItem('amatWalkRate') || 24), DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walks' rate (Walk rate: 24, 20 or 15), the view capped at DFPS
+let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20), DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 24 fast, 20 medium, 15 slow); walks without frame times play at VFPS, the view capped at DFPS
 // each walk's frame count, by its length (22 or 39; walks/frames.json, from toho_finish.py); 22 where not listed
 let WN = WJ; const WNready = Promise.resolve();
 const wn = id => (WN[id] && WN[id].n) || N;                     // RING: frames decoded and on the card at once (the one on show, those ahead)
@@ -406,6 +406,12 @@ let soundOn = true;
 // the close-ups made as 360 moves (doors/sphere_<id>.mp4); their tracked versions are no longer loaded
 const SPHERE = {};
 let queue = [], total = 0, done = 0, bytes = 0, running = 0; const inflight = new Set(), used = [];
+function walkTimes(id, n, back) {                       // ms from a walk's start to each of its frames, in play order
+  const e = WJ[id] || WJ[id.replace(/_tone$/, '')];
+  if (!e || !e.st || e.st.length !== n || !e.len) return null;
+  const D = Math.min(e.len / (0.045 * VFPS), (n - 1) / 15) * 1000;
+  return back ? e.st.map((x, k) => (1 - e.st[n - 1 - k]) * D) : e.st.map(x => x * D);
+}
 function want(id) {                                    // a walk to the front of the loading queue
   if (SRC.has(id) || inflight.has(id)) return;
   const i = queue.findIndex(q => q.id === id); if (i >= 0) queue.splice(i, 1); else total++;
@@ -539,7 +545,7 @@ async function move(s, from, rg) {
   loadNode(shown(b));
   const pp = takePre(w[0], rg, w[2]), p = pp || player(SRC.get(w[0]), w[2], wn(w[0]), rg);
   walking = { p, to: b, leaveShuts, heading: w[1], k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: w[0], back: w[2], prepared: !!pp, wx: w[3], wy: w[4], quat: w[5] ? quatOf(w[1], w[5]) : null };   // a climb: the sphere turned onto its pitch too
-  keepFew(w[0]);
+  keepFew(w[0]); walking.T = walkTimes(w[0], p.n, w[2]);
 }
 function stepWalk(now, ticks) {                           // ticks: render ticks since the last (24 fps mode), else null
   const w = walking; if (!w) return;
@@ -555,16 +561,17 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   }
   const NN = p.n; if (ticks !== null) { w.tk = (w.tk || 0) + ticks; const f = Math.floor(w.tk * VFPS / DFPS); ticks = f - (w.tkd || 0); w.tkd = f; }   // draws counted, a walk frame every DFPS / VFPS of them
   let k = ticks === null ? Math.min(NN - 1, Math.floor((now - w.t0) / 1000 * VFPS)) : Math.min(NN - 1, w.k + ticks);
+  if (w.T) { const e = now - w.t0; k = Math.max(0, w.k); while (k < NN - 1 && w.T[k + 1] <= e) k++; }   // frame times: by time at every draw
   if (cuT !== null && closing && closing.sphere === w.vid) k = Math.min(NN - 1, Math.round(cuT / closing.T * (NN - 1)));   // tests: the video held with the camera
-  if (k > w.k && !p.got[k]) { while (k > w.k && !p.got[k]) k--; w.stalls++; p.nudge && p.nudge(); if (ticks === null) w.t0 = now - (k + 0.999) * 1000 / VFPS; }
+  if (k > w.k && !p.got[k]) { while (k > w.k && !p.got[k]) k--; w.stalls++; p.nudge && p.nudge(); if (w.T) w.t0 = now - (w.T[Math.min(NN - 1, k + 1)] - 1); else if (ticks === null) w.t0 = now - (k + 0.999) * 1000 / VFPS; }
   if (k !== w.k) { w.k = k; wmat.uniforms.map.value = p.got[k]; p.feed(k + RING - 1); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
-  if (w.k === NN - 1 && now - w.shownAt >= 1000 / VFPS - 1) {
+  if (w.k === NN - 1 && now - w.shownAt >= (w.T ? w.T[NN - 1] - w.T[NN - 2] : 1000 / VFPS) - 1) {
     if (w.done) { walking = null; p.close(); w.done(); return; }
     walking = null; p.close(); if (w.stalls) console.log('walk held', w.stalls, 'times');
     if (done >= total) loadEl.textContent = `last walk: ${((now - w.tFirst) / 1000).toFixed(2)} s for ${wn(w.vid)} frames (${((wn(w.vid) - 1) / 24).toFixed(2)} at 24 fps), started ${Math.round(w.tFirst - w.tClick)} ms after the click, held ${w.stalls} times` + (wc ? '' : ' (decoded first: no WebCodecs)');
     if (w.leaveShuts) V[401] = 0;
     if (autoOn && autoHandoff(w)) {   // the next walk's frame 0 is this one's last (both the node's picture): it starts at frame 1, in this same draw
-      stepWalk(now, ticks); if (walking && walking.k === 0) { walking.t0 -= 1000 / VFPS; stepWalk(now, ticks === null ? null : Math.round(DFPS / VFPS)); } return;
+      stepWalk(now, ticks); if (walking && walking.k === 0) { walking.t0 -= walking.T ? walking.T[1] : 1000 / VFPS; stepWalk(now, ticks === null ? null : Math.round(DFPS / VFPS)); } return;
     }
     go(w.to, true, false).then(() => { wsphere.visible = false; busy = false; });
   }
@@ -1088,7 +1095,7 @@ function drawMap() {
   c.fillStyle = 'rgba(200,200,200,.7)'; c.fillText('N↑  ● model  ■ placed  ◆ close-up  ◯ proposed  - - ' + (useProp ? 'model' : 'proposed'), 6, h - 8);
 }
 
-let cap = true, lastSlot = -1;                          // 24 fps: the view drawn at the walks' rate (an experiment)
+let cap = false, lastSlot = -1;                          // 24 fps: the view drawn at the walks' rate (an experiment)
 renderer.setAnimationLoop(() => {
   const t = performance.now();
   let ticks = null;
@@ -1210,7 +1217,7 @@ function swing(w, h, p) {                                // the view eased round
     if (walking !== w) { if (!walking) { yaw = y0 + dy; pitch = p; } return; }
     if (w.t0 !== null && w.k >= 0) {                     // the frame shown, and the way to the next once it is decoded
       const N = w.p.n - 1, frac = w.k < N && w.p.got[w.k + 1] ? Math.min(1, (performance.now() - (w.shownAt || w.t0)) * VFPS / 1000) : 0;
-      const t = Math.min(1, (w.k + frac) / N), e = t * t * (3 - 2 * t); yaw = y0 + dy * e; pitch = p0 + (p - p0) * e;
+      const t = w.T ? Math.min(1, Math.max(0, (performance.now() - w.t0) / w.T[N])) : Math.min(1, (w.k + frac) / N), e = t * t * (3 - 2 * t); yaw = y0 + dy * e; pitch = p0 + (p - p0) * e;
       prepNext();
     }
     requestAnimationFrame(f);
@@ -1228,8 +1235,8 @@ function setAuto(b) {
   const upd = () => { fsb.textContent = 'Full screen: ' + (fsEl() ? 'on' : 'off'); dispatchEvent(new Event('resize')); };
   fsb.onclick = () => { Promise.resolve(fsEl() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : (de.requestFullscreen || de.webkitRequestFullscreen).call(de)).then(upd, upd); menu.classList.remove('open'); };
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
-{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk rate: ${VFPS} fps`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
-  rb.onclick = () => { VFPS = { 24: 20, 20: 15, 15: 24 }[VFPS] || 24; DFPS = VFPS === 15 ? 30 : VFPS; lastSlot = -1; localStorage.setItem('amatWalkRate', VFPS); show(); };
+{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 24: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
+  rb.onclick = () => { VFPS = { 20: 15, 15: 24, 24: 20 }[VFPS] || 20; DFPS = VFPS === 15 ? 30 : VFPS; lastSlot = -1; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
   show(); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
 let TONE = [], toneOn = false; const toneBtn = document.getElementById('tonebtn');
