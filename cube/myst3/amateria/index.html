@@ -50,7 +50,7 @@
   <h4>Checking</h4>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
   <button id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
-  <button id="fpsbtn" title="Draw the view at the walks' 24 frames a second, or as fast as the screen goes">Frame rate: 24 fps</button>
+  <button id="fpsbtn" title="Draw the view at 30 frames a second (two draws for each of the walks' 15), or as fast as the screen goes">Frame rate: 30 fps</button>
   <div class="info" id="fovtxt"></div>
   <div class="info" id="load">loading…</div>
   <div class="info" id="moves"></div>
@@ -357,7 +357,7 @@ function render() {
 // a walk is decoded as it plays (WebCodecs), forward or backward, a few frames ahead: nothing waits on a click,
 // and only a handful of frames sit on the graphics card. Close-ups (640x360) are decoded whole as they load.
 // Where WebCodecs is missing, each walk's frames are decoded by seeking a video element, as the walk viewer does.
-const VFPS = 24, N = 22, RING = 10;
+const VFPS = 15, DFPS = 30, N = 22, RING = 10;              // walks at 15 a second (as the game's movies), the view capped at 30
 // each walk's frame count, by its length (22 or 39; walks/frames.json, from toho_finish.py); 22 where not listed
 let WN = WJ; const WNready = Promise.resolve();
 const wn = id => (WN[id] && WN[id].n) || N;                     // RING: frames decoded and on the card at once (the one on show, those ahead)
@@ -552,7 +552,8 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
     wmat.uniforms.map.value = p.got[0]; wsphere.visible = true; if (cubeNow()) cubeNow().visible = false; dropFade();
     return;
   }
-  const NN = p.n; let k = ticks === null ? Math.min(NN - 1, Math.floor((now - w.t0) / 1000 * VFPS)) : Math.min(NN - 1, w.k + ticks);
+  const NN = p.n; if (ticks !== null) { w.tk = (w.tk || 0) + ticks; const f = Math.floor(w.tk * VFPS / DFPS); ticks = f - (w.tkd || 0); w.tkd = f; }   // draws counted, a walk frame every DFPS / VFPS of them
+  let k = ticks === null ? Math.min(NN - 1, Math.floor((now - w.t0) / 1000 * VFPS)) : Math.min(NN - 1, w.k + ticks);
   if (cuT !== null && closing && closing.sphere === w.vid) k = Math.min(NN - 1, Math.round(cuT / closing.T * (NN - 1)));   // tests: the video held with the camera
   if (k > w.k && !p.got[k]) { while (k > w.k && !p.got[k]) k--; w.stalls++; p.nudge && p.nudge(); if (ticks === null) w.t0 = now - (k + 0.999) * 1000 / VFPS; }
   if (k !== w.k) { w.k = k; wmat.uniforms.map.value = p.got[k]; p.feed(k + RING - 1); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
@@ -562,7 +563,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
     if (done >= total) loadEl.textContent = `last walk: ${((now - w.tFirst) / 1000).toFixed(2)} s for ${wn(w.vid)} frames (${((wn(w.vid) - 1) / 24).toFixed(2)} at 24 fps), started ${Math.round(w.tFirst - w.tClick)} ms after the click, held ${w.stalls} times` + (wc ? '' : ' (decoded first: no WebCodecs)');
     if (w.leaveShuts) V[401] = 0;
     if (autoOn && autoHandoff(w)) {   // the next walk's frame 0 is this one's last (both the node's picture): it starts at frame 1, in this same draw
-      stepWalk(now, ticks); if (walking && walking.k === 0) { walking.t0 -= 1000 / VFPS; stepWalk(now, ticks === null ? null : 1); } return;
+      stepWalk(now, ticks); if (walking && walking.k === 0) { walking.t0 -= 1000 / VFPS; stepWalk(now, ticks === null ? null : Math.round(DFPS / VFPS)); } return;
     }
     go(w.to, true, false).then(() => { wsphere.visible = false; busy = false; });
   }
@@ -868,7 +869,7 @@ function stepDoor(now) {
   opening = null; V[401] = o.back ? 0 : 1; here = null;
   go(o.node, false, false).then(() => { panelDoor.visible = false; if (openCube) { scene.remove(openCube); openCube.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); }); openCube = null; } drawSpots(here); if (o.res) o.res(); else busy = false; });
 }
-document.getElementById('fpsbtn').onclick = () => { cap = !cap; lastSlot = -1; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? '24 fps' : 'full'); };
+document.getElementById('fpsbtn').onclick = () => { cap = !cap; lastSlot = -1; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? '30 fps' : 'full'); };
 document.getElementById('sndbtn').onclick = () => { soundOn = !soundOn; document.getElementById('sndbtn').textContent = 'Sound: ' + (soundOn ? 'on' : 'off'); };
 document.getElementById('doorbtn').onclick = () => { doorMode = DOORMODES[(DOORMODES.indexOf(doorMode) + 1) % 3]; document.getElementById('doorbtn').textContent = 'Door: ' + DOORLABEL[doorMode]; };
 document.getElementById('lensbtn').onclick = () => { lens = { plain: 'panini', panini: 'stereo', stereo: 'plain' }[lens]; document.getElementById('lensbtn').textContent = 'Lens: ' + { plain: 'plain', panini: 'Panini', stereo: 'stereographic' }[lens]; look(); };
@@ -1090,7 +1091,7 @@ let cap = true, lastSlot = -1;                          // 24 fps: the view draw
 renderer.setAnimationLoop(() => {
   const t = performance.now();
   let ticks = null;
-  if (cap) { const slot = Math.floor(t * VFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
+  if (cap) { const slot = Math.floor(t * DFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
   stepClose(t); stepWalk(t, ticks); stepDoor(t); stepWoman(); stepLoops();
   if (!closing && !inClose) look();
   if (fading) {
