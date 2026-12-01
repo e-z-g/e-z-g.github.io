@@ -45,7 +45,6 @@
   <h4>Play</h4>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
   <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
-  <button id="flybtn" style="display:none" title="A zip with a rendered flight: flies straight there (flights), or plays the walks there fast or rushes (walks)">Zips: flights</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
   <button id="ratebtn" title="How fast you walk: fast (1.1 eye heights a second), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
@@ -99,9 +98,6 @@ const MEDIA = window.AMAT_MEDIA !== undefined ? window.AMAT_MEDIA : location.hos
 // the walks published so far (amateria_finish.py): id -> { a, b, h, p, n }
 const WJ = await fetch(MEDIA + 'walks/walks.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
 const WALKVIDS = Object.entries(WJ).map(([id, w]) => [id, w.a, w.b, w.h, w.p || 0]);
-const FLIGHTS = await fetch(MEDIA + 'walks/flights.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
-for (const [id, w] of Object.entries(FLIGHTS)) WJ[id] = w;
-let FLY = localStorage.getItem('amatZipFlights') !== 'walks';   // a zip with a flight plays it
 // the walk for a move from node a to b (names): [video, heading, played backwards, a, b, pitch]
 setInterval(() => fetch(MEDIA + 'walks/walks.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => {   // new walks while the page is open
   if (!j) return; for (const [id, w] of Object.entries(j)) if (!WJ[id]) { WJ[id] = w; WALKVIDS.push([id, w.a, w.b, w.h, w.p || 0]); }
@@ -110,10 +106,6 @@ function walkFor(a, b) {
   for (const [id, x, y, h, p] of WALKVIDS) {
     if (x === a && y === b) return [id, h, false, x, y, p];
     if (x === b && y === a) return [id, h, true, x, y, p];
-  }
-  if (FLY) for (const [id, w] of Object.entries(FLIGHTS)) {   // a zip's flight
-    if (w.a === a && w.b === b) return [id, w.h, false, a, b, w.p || 0];
-    if (w.a === b && w.b === a) return [id, w.h, true, w.a, w.b, w.p || 0];
   }
   return null;
 }
@@ -1269,7 +1261,7 @@ function swing(w, h, p, steer = true) {              // the view eased round to 
   };
   f();
 }
-const ZIPX = 5;
+const ZIPX = 10;
 function animate(ms, fn) {                                  // fn(t) each frame for ms, t 0 to 1
   const t0 = performance.now();
   return new Promise(res => { const f = () => { const t = Math.min(1, (performance.now() - t0) / ms); fn(t); if (t < 1) requestAnimationFrame(f); else res(); }; f(); });
@@ -1288,15 +1280,6 @@ function zipRoute(a, b) {                                // the shortest chain o
 function zipWant() { for (let i = (zipChain || []).length - 1; i >= 0; i--) { const w = walkFor(zipChain[i].from, zipChain[i].s.to); if (w) want(w[0]); } }
 function endZip() { speedMul = 1; zipChain = null; wmat.uniforms.mixv.value = 0; }
 async function zipTo(z, a) {
-  const fw = FLY ? walkFor(a, z.to) : null;
-  if (fw && FLIGHTS[fw[0]]) {                            // a flight straight there
-    busy = true;
-    if (!SRC.has(fw[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading the flight there…'; want(fw[0]); await whenLoaded(fw[0]); busyEl.style.display = 'none'; }
-    if (!SRC.has(fw[0])) { busy = false; return zipRush(z); }
-    await turnQuick(z.rects[0][1], aim(z), 350);
-    status('zip: flight', 2000);
-    return move(z, a);
-  }
   const path = zipRoute(a, z.to);
   if (!path) return zipRush(z);
   busy = true;
@@ -1337,9 +1320,6 @@ async function zipRush(z) {                              // no walks there: turn
   await animate(550, t => { const e = 1 - (1 - t) * (1 - t); fov = ff + (f0 - ff) * e; fishMat.uniforms.zb.value = 1 - e; });
   fishMat.uniforms.zb.value = 0; forceFish = was; busy = false;
 }
-{ const fb = document.getElementById('flybtn'), show = () => fb.textContent = 'Zips: ' + (FLY ? 'flights' : 'walks');
-  if (Object.keys(FLIGHTS).length) fb.style.display = '';
-  fb.onclick = () => { FLY = !FLY; localStorage.setItem('amatZipFlights', FLY ? 'flights' : 'walks'); show(); }; show(); }
 function setAuto(b) {
   autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
   clearTimeout(autoTimer); autoTimer = 0; route = []; if (pre) { pre.p.close(); pre = null; }
