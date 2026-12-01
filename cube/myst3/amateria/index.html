@@ -38,7 +38,7 @@
 <button id="menubtn" title="Settings">&#8943;</button>
 <div id="menu">
   <h4>View</h4>
-  <button id="lensbtn" title="Plain: a flat view up to 120 degrees, stretched toward the edges as it widens. Panini: from 60 degrees verticals and lines through the middle stay straight while the sides stop stretching (full at 120). Stereographic: from 60 degrees the view eases into a stereographic lens (full at 120), which keeps shapes near true out to the edges; past 120 the fisheye as before">Lens: Panini</button>
+  <button id="lensbtn" title="Plain: a flat view up to 120 degrees, stretched toward the edges as it widens. Panini: from 60 degrees verticals and lines through the middle stay straight while the sides stop stretching (full at 120). Stereographic: from 60 degrees the view eases into a stereographic lens (full at 120), which keeps shapes near true out to the edges; past 120 the fisheye as before">Lens: plain</button>
   <button id="fsbtn" title="The page over the whole screen">Full screen: off</button>
   <button id="mapbtn" title="Map of the node layout; double-click it to enlarge">Map: off</button>
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
@@ -259,7 +259,7 @@ const fish = () => !(inClose || (closing && !closing.fishPhase)) && (forceFish |
 // the lens: theta = s atan(r tan(fov / 2s)), s = 1 a plain view, s = 2 stereographic. Plain: s = 1 up to 120 degrees,
 // then fov / 120. Stereographic (the maintainer: less distortion at about 120): s eases from 1 at 60 to 2 at 120, then
 // max(2, fov / 120), so it meets the plain view at 60 and the fisheye's own s at 240, with no jump anywhere
-let lens = 'panini';
+let lens = 'plain';
 // Panini (the maintainer: straight lines curve too much in stereographic): verticals and lines through the middle stay
 // straight; d eases from 0 (a plain view exactly) at 60 to 1 at 120 and stays 1; the vertical as the plain lens (s = 1 up
 // to 120, then fov / 120), so it widens past 120 with no switch
