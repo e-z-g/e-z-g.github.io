@@ -46,7 +46,7 @@
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
   <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
-  <button id="ratebtn" title="How fast you walk: fast (1.1 eye heights a second), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
+  <button id="ratebtn" title="How fast you walk: fast (1.6 eye heights a second), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
@@ -365,7 +365,7 @@ function render() {
 // a walk is decoded as it plays (WebCodecs), forward or backward, a few frames ahead: nothing waits on a click,
 // and only a handful of frames sit on the graphics card. Close-ups (640x360) are decoded whole as they load.
 // Where WebCodecs is missing, each walk's frames are decoded by seeking a video element, as the walk viewer does.
-let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20), DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 24 fast, 20 medium, 15 slow); walks without frame times play at VFPS, the view capped at DFPS
+let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS = 36; let DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 36 fast, 20 medium, 15 slow; fast was 24 until the maintainer, 1 December 2026: make fast faster); walks without frame times play at VFPS, the view capped at DFPS
 // each walk's frame count, by its length (22 or 39; walks/frames.json, from toho_finish.py); 22 where not listed
 let WN = WJ; const WNready = Promise.resolve();
 const wn = id => (WN[id] && WN[id].n) || N;                     // RING: frames decoded and on the card at once (the one on show, those ahead)
@@ -1331,8 +1331,8 @@ function setAuto(b) {
   const upd = () => { fsb.textContent = 'Full screen: ' + (fsEl() ? 'on' : 'off'); dispatchEvent(new Event('resize')); };
   fsb.onclick = () => { Promise.resolve(fsEl() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : (de.requestFullscreen || de.webkitRequestFullscreen).call(de)).then(upd, upd); menu.classList.remove('open'); };
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
-{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 24: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
-  rb.onclick = () => { VFPS = { 20: 15, 15: 24, 24: 20 }[VFPS] || 20; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
+{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 36: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
+  rb.onclick = () => { VFPS = { 20: 15, 15: 36, 36: 20 }[VFPS] || 20; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
   // the frame rate on its own (the maintainer, 30 November 2026: 20 should be available, and try 16): full (the
   // default since the beat was measured: walks timed to one speed) or 20, 16, 24 a second (every frame once a draw, the
   // walk's own speed), kept in localStorage
