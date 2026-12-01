@@ -578,7 +578,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   const p = w.p;
   if (p.err) { console.error('walk failed', p.err); walking = null; p.close(); wsphere.visible = false; busy = false; if (w.leaveShuts) V[401] = 0; go(w.to); return; }
   if (w.t0 === null) {                                   // waiting for the first frames: the cube stays on show
-    if (!(p.got[0] && (p.got[2] || p.dec === null))) { if (p.nudge) p.nudge(); return; }
+    if (!(p.got[0] && (p.got[Math.min(2, p.n - 1)] || p.dec === null))) { if (p.nudge) p.nudge(); return; }
     w.t0 = now; w.tFirst = now; w.k = 0;
     if (w.quat) wsphere.quaternion.copy(w.quat); else wsphere.rotation.set(0, Math.PI - w.heading * Math.PI / 180, 0);      // the walk's ahead (its -z) along its game heading (or a close-up's hotspot)
     { const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? p.n - 1 : 0] : 1; }
@@ -1337,7 +1337,7 @@ function setAuto(b) {
   // default since the beat was measured: walks timed to one speed) or 20, 16, 24 a second (every frame once a draw, the
   // walk's own speed), kept in localStorage
   const fb = document.getElementById('fpsbtn'); let FR = +(localStorage.getItem('amatFrameRate2') ?? 0);
-  const setFR = v => { FR = v; cap = v > 0; if (cap) DFPS = v; lastSlot = -1; localStorage.setItem('amatFrameRate2', v); show(); };
+  const setFR = v => { FR = v; cap = v > 0; if (cap) DFPS = v; lastSlot = -1; localStorage.setItem('amatFrameRate2', v); rb.style.display = cap ? 'none' : ''; show(); };
   fb.onclick = () => setFR({ 0: 20, 20: 16, 16: 24, 24: 0 }[FR] ?? 0);
   setFR(FR); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
