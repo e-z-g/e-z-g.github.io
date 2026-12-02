@@ -44,6 +44,7 @@
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
   <h4>Play</h4>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
+  <button id="glidebtn" title="Glide round the longest loop of rendered walks through here, without stopping, the view turning smoothly ahead of each turn">Glide: off</button>
   <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
   <button id="ratebtn" title="How fast you walk: fast (1.6 eye heights a second), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
@@ -1164,12 +1165,12 @@ function plan(from) {
   const S = new Set(seen); let f = from;
   for (const r of route) { if (r.over) { S.clear(); S.add(r.from); } S.add(r.s.to); f = r.s.to; }
   while (route.length < LOOK) {
-    let over = false, s = autoNext(f, S);
-    if (startYaw !== null && !route.length && f === from) {   // the first step: the walk nearest the way faced
+    let over = false, s = glideOn ? glideNext(f) : autoNext(f, S);
+    if (!glideOn && startYaw !== null && !route.length && f === from) {   // the first step: the walk nearest the way faced
       const ms = movesOut(from); if (ms.length) s = ms.reduce((b, m) => off(m.rects[0][1], startYaw) < off(b.rects[0][1], startYaw) ? m : b);
       startYaw = null;
     }
-    if (!s) { S.clear(); S.add(f); over = true; s = autoNext(f, S); }
+    if (!s && !glideOn) { S.clear(); S.add(f); over = true; s = autoNext(f, S); }
     if (!s) break;
     route.push({ from: f, s, over }); S.add(s.to); f = s.to;
   }
@@ -1219,7 +1220,7 @@ async function autoStep() {
   try {
     const dy = Math.abs(((s.rects[0][1] - yaw) % 360 + 540) % 360 - 180);
     const L = { t: Math.round(performance.now()), from: here, to: s.to, dy: Math.round(dy) }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
-    if (!freeLook && (dy > 2 || Math.abs(aim(s) - pitch) > 2)) await turnTo(s.rects[0][1], aim(s), Math.min(900, 250 + dy * 5));   // the first step, or the view moved by hand
+    if (!freeLook && !glideOn && (dy > 2 || Math.abs(aim(s) - pitch) > 2)) await turnTo(s.rects[0][1], aim(s), Math.min(900, 250 + dy * 5));   // the first step, or the view moved by hand
     if (autoOn && !busy && !walking) await launch(s, here, L);
   } finally { autoMoving = false; }
   autoTimer = setTimeout(autoStep, 20);
@@ -1230,7 +1231,7 @@ async function launch(s, from, L, rg) {                  // step s's walk starte
   status(`auto-walk: ${num(s.to)}${back ? ' (back)' : ''} · ${seen.size} nodes seen`, 2500);
   L.next = nx && nx.to; L.ahead = route.map(r => { const w = walkFor(r.from, r.s.to); return w && SRC.has(w[0]) ? 1 : 0; }).join('');
   L.moveAt = Math.round(performance.now()); await move(s, from, rg); L.walking = Math.round(performance.now()); L.pre = !!(walking && walking.prepared);
-  if (nx && walking && walking.to === s.to) swing(walking, nx.rects[0][1], aim(nx), !freeLook);
+  if (nx && walking && walking.to === s.to) swing(walking, nx.rects[0][1], aim(nx), !freeLook && !glideOn);
 }
 // no stop at the node (the maintainer, 29 November 2026: no pause on the node frames): a walk ending with the next one
 // loaded goes straight into it, the sphere keeping the last frame until the next one's first is decoded (the same node
@@ -1320,7 +1321,71 @@ async function zipRush(z) {                              // no walks there: turn
   await animate(550, t => { const e = 1 - (1 - t) * (1 - t); fov = ff + (f0 - ff) * e; fishMat.uniforms.zb.value = 1 - e; });
   fishMat.uniforms.zb.value = 0; forceFish = was; busy = false;
 }
+let glideOn = false, cyc = null;                       // the loop: node names, cyc[i] to cyc[i + 1] by a rendered walk
+function findLoop(a) {                                   // the loop through a: for each walk out, the shortest way back over
+  let best = null;                                       // the other walks (breadth first); the longest of those, so the
+  for (const s0 of movesOut(a)) {                        // age's main circuit wins over a small local loop
+    const prev = new Map([[s0.to, null]]), q = [s0.to];
+    while (q.length && !prev.has(a)) {
+      const u = q.shift();
+      for (const s of movesOut(u)) { if (prev.has(s.to) || (u === s0.to && s.to === a)) continue; prev.set(s.to, u); q.push(s.to); }
+    }
+    if (!prev.has(a)) continue;
+    const path = []; for (let v = prev.get(a); v !== null; v = prev.get(v)) path.unshift(v);
+    if (path.length >= 2 && (!best || path.length + 1 > best.length)) best = [a, ...path];
+  }
+  return best;
+}
+function glideNext(f) { if (!cyc) return null; const i = cyc.indexOf(f); if (i < 0) return null; const t = cyc[(i + 1) % cyc.length]; return movesOut(f).find(s => s.to === t) || null; }
+let glideFrom = null, glideU = null;                   // glideFrom { t, yaw, pitch }: the view eased from where it was over 0.8 s; glideU the last loop position
+const GLIDE_W = 2.5, GLIDE_LEAD = 0.8;                   // the window and its lead, eye heights along the loop
+function glideView(now) {                                // the view along the loop, at each draw (left to the hand with Auto-walk view: free)
+  if (!glideOn || !cyc || freeLook) return;
+  const w = walking, L = cyc.length;
+  const step = i => { const a = cyc[((i % L) + L) % L], b = cyc[(((i + 1) % L) + L) % L]; return movesOut(a).find(s => s.to === b); };
+  const len = i => { const st = step(i), wf = st && walkFor(cyc[((i % L) + L) % L], st.to), e = wf && WJ[wf[0]]; return (e && e.len) || 2; };
+  if (!cyc.D) { cyc.D = [0]; for (let i = 0; i < L; i++) cyc.D.push(cyc.D[i] + len(i)); }   // distance along the loop at each node
+  const D = cyc.D, tot = D[L];
+  let u = null;
+  if (w && w.to && cyc.includes(w.to)) {
+    const i = (cyc.indexOf(w.to) - 1 + L) % L; let f = 0;
+    if (w.t0 !== null) {
+      if (w.T) f = Math.min(1, Math.max(0, (now - w.t0) / w.T[w.T.length - 1]));
+      else { const N = w.p.n - 1; f = Math.min(1, (Math.max(0, w.k) + (w.k < N ? Math.min(1, (now - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0)) / N); }
+    }
+    u = D[i] + f * (D[i + 1] - D[i]);
+  } else if (glideU !== null) u = glideU;               // between walks (a hand-off waiting): held where the last walk ended
+  else if (here && cyc.includes(here)) u = D[cyc.indexOf(here)];
+  if (u === null) return;
+  glideU = u;
+  const at = x => { x = ((x % tot) + tot) % tot; let i = 0; while (i < L - 1 && D[i + 1] <= x) i++; return step(i); };
+  const s0 = at(u); if (!s0) return;
+  const H0 = s0.rects[0][1]; let sy = 0, sp = 0, sw = 0;
+  for (let j = 0; j < 31; j++) {                          // Hann window GLIDE_W eye heights wide, centred GLIDE_LEAD ahead
+    const x = j / 30 - 0.5, wgt = 0.5 + 0.5 * Math.cos(2 * Math.PI * x), st = at(u + GLIDE_LEAD + x * GLIDE_W); if (!st) continue;
+    sy += wgt * (((st.rects[0][1] - H0) % 360 + 540) % 360 - 180); sp += wgt * aim(st) * 0.5; sw += wgt;
+  }
+  if (!sw) return;
+  let ty = H0 + sy / sw, tp = sp / sw;
+  if (glideFrom) {
+    const e0 = Math.min(1, (now - glideFrom.t) / 800), e = e0 * e0 * (3 - 2 * e0), dy = ((ty - glideFrom.yaw) % 360 + 540) % 360 - 180;
+    ty = glideFrom.yaw + dy * e; tp = glideFrom.pitch + (tp - glideFrom.pitch) * e; if (e0 >= 1) glideFrom = null;
+  }
+  yaw = ty; pitch = tp;
+}
+{ const f = () => { glideView(performance.now()); requestAnimationFrame(f); }; requestAnimationFrame(f); }
+function setGlide(b) {
+  if (b) {
+    if (!here) return; cyc = findLoop(here);
+    if (!cyc) { status('glide: no loop of rendered walks through here', 3000); return; }
+    glideOn = true; glideU = null; glideFrom = { t: performance.now(), yaw, pitch }; status(`glide: a loop of ${cyc.length} nodes`, 3000);
+  } else { glideOn = false; cyc = null; }
+  document.getElementById('glidebtn').textContent = 'Glide: ' + (glideOn ? 'on' : 'off');
+  setAuto(glideOn);
+}
+document.getElementById('glidebtn').onclick = () => setGlide(!glideOn);
 function setAuto(b) {
+  if (!b && glideOn) { glideOn = false; cyc = null; document.getElementById('glidebtn').textContent = 'Glide: off'; }
   autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
   clearTimeout(autoTimer); autoTimer = 0; route = []; if (pre) { pre.p.close(); pre = null; }
   if (b) { if (here) seen.add(here); startYaw = yaw; autoStep(); } else if (here) prioritise(here);
@@ -1356,7 +1421,7 @@ function setCmp(b) {
   showCmp(); prioritise(here);
 }
 cmpBtn.onclick = () => { if (CMP) setCmp(!cmpOn); };
-window.nodeWalk = { go, set auto(b) { setAuto(b); }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
+window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
