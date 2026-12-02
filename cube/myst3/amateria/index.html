@@ -249,7 +249,7 @@ function toggleSeams() {
 document.getElementById('facebtn').onclick = toggleSeams;
 
 // looking round: yaw about the node's up, pitch; the game's heading 0 looks along +z (face 3)
-let yaw = 0, pitch = 0, fov = 120, forceFish = false;   // the view starts Panini at 120 degrees (the maintainer, 25 November 2026)
+let yaw = 0, pitch = 0, roll = 0, fov = 120, forceFish = false;   // the view starts Panini at 120 degrees (the maintainer, 25 November 2026)
 const FOV_MIN = 20;
 // the widest zoom: the fisheye's whole circle (theta = 180 degrees, the view straight behind) inside the screen's
 // shorter side with a small border (the maintainer: zoom fully out to the whole circle, phone and desktop). Past 240
@@ -271,7 +271,7 @@ const lensFrom = () => lens === 'plain' ? 120 : 60;      // the width above whic
 function look() {
   camera.aspect = innerWidth / innerHeight;
   const d = new THREE.Vector3(...dirOf(pitch, yaw).toArray()); d.x = -d.x;
-  camera.lookAt(d); camera.fov = (closing || inClose) ? Math.min(fov, 170) : Math.min(fov, 120); camera.updateProjectionMatrix();
+  camera.lookAt(d); if (roll) camera.rotateZ(-roll * Math.PI / 180); camera.fov = (closing || inClose) ? Math.min(fov, 170) : Math.min(fov, 120); camera.updateProjectionMatrix();
   const ft = `${Math.round(fov)}°` + (fish() ? (lens === 'panini' ? ' Panini' : fov > 120 ? ' fisheye' : ' stereographic') : '');
   if (ft !== fovShown) { if (fovShown !== null) status(ft, 1500); fovShown = ft; document.getElementById('fovtxt').textContent = 'view ' + ft; }
 }
@@ -545,7 +545,7 @@ function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these 
     p.feed = () => {}; return p;
   }
   p.dec = new VideoDecoder({ output: f => { const i = p.out++; p.lastOut = performance.now();
-      createImageBitmap(f, { imageOrientation: 'flipY' }).then(b => { f.close(); if (p.closed) { b.close(); return; } const t = rg[i % RING]; if (t.image && t.image.close) t.image.close(); t.image = b; t.needsUpdate = true; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
+      createImageBitmap(f, { imageOrientation: 'flipY' }).then(b => { f.close(); if (p.closed) { b.close(); return; } const t = rg[i % RING]; if (t.image && t.image.close) t.image.close(); t.image = b; t.needsUpdate = true; t.fi = i; t.fp = p; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
     error: e => { p.err = e; } });
   p.dec.configure(src.config);
   p.feed = upto => {
@@ -1339,8 +1339,9 @@ function findLoop(a) {                                   // the loop through a: 
 function glideNext(f) { if (!cyc) return null; const i = cyc.indexOf(f); if (i < 0) return null; const t = cyc[(i + 1) % cyc.length]; return movesOut(f).find(s => s.to === t) || null; }
 let glideFrom = null, glideU = null;                   // glideFrom { t, yaw, pitch }: the view eased from where it was over 0.8 s; glideU the last loop position
 const GLIDE_W = 2.5, GLIDE_LEAD = 0.8;                   // the window and its lead, eye heights along the loop
-function glideView(now) {                                // the view along the loop, at each draw (left to the hand with Auto-walk view: free)
-  if (!glideOn || !cyc || freeLook) return;
+let glideLast = null, glideOff = 0, glideOffP = 0, glideT = null, glidePrevY = null, bankF = 0;
+function glideView(now) {                                // the view along the loop, at each draw; a drag adds an offset that eases back
+  if (!glideOn || !cyc) { if (roll) roll = 0; glideLast = null; return; }
   const w = walking, L = cyc.length;
   const step = i => { const a = cyc[((i % L) + L) % L], b = cyc[(((i + 1) % L) + L) % L]; return movesOut(a).find(s => s.to === b); };
   const len = i => { const st = step(i), wf = st && walkFor(cyc[((i % L) + L) % L], st.to), e = wf && WJ[wf[0]]; return (e && e.len) || 2; };
@@ -1371,14 +1372,26 @@ function glideView(now) {                                // the view along the l
     const e0 = Math.min(1, (now - glideFrom.t) / 800), e = e0 * e0 * (3 - 2 * e0), dy = ((ty - glideFrom.yaw) % 360 + 540) % 360 - 180;
     ty = glideFrom.yaw + dy * e; tp = glideFrom.pitch + (tp - glideFrom.pitch) * e; if (e0 >= 1) glideFrom = null;
   }
-  yaw = ty; pitch = tp;
+  const dt = glideT === null ? 0 : Math.min(0.1, (now - glideT) / 1000); glideT = now;
+  if (glideLast) {                                       // the view moved by hand since the last draw: kept as an offset
+    glideOff += ((yaw - glideLast.yaw) % 360 + 540) % 360 - 180; glideOffP += pitch - glideLast.pitch;
+    if (!ptr.size) { const k = Math.exp(-dt / 1.5); glideOff *= k; glideOffP *= k; }   // eased back once let go
+  }
+  // banked turns (the maintainer, 1 December 2026: "I was thinking banked turns"): the view rolled into the turn, a
+  // quarter of the turn rate (degrees a second) at most 15 degrees, smoothed over 0.3 s
+  if (glidePrevY !== null && dt > 0) {
+    const rate = (((ty - glidePrevY) % 360 + 540) % 360 - 180) / dt, want = Math.max(-15, Math.min(15, rate * 0.25));
+    bankF += (want - bankF) * Math.min(1, dt / 0.3);
+  }
+  glidePrevY = ty; roll = bankF;
+  yaw = ty + glideOff; pitch = Math.max(-89, Math.min(89, tp + glideOffP)); glideLast = { yaw, pitch };
 }
 { const f = () => { glideView(performance.now()); requestAnimationFrame(f); }; requestAnimationFrame(f); }
 function setGlide(b) {
   if (b) {
     if (!here) return; cyc = findLoop(here);
     if (!cyc) { status('glide: no loop of rendered walks through here', 3000); return; }
-    glideOn = true; glideU = null; glideFrom = { t: performance.now(), yaw, pitch }; status(`glide: a loop of ${cyc.length} nodes`, 3000);
+    glideOn = true; glideU = null; glideLast = null; glideOff = glideOffP = 0; glideT = glidePrevY = null; bankF = 0; glideFrom = { t: performance.now(), yaw, pitch }; status(`glide: a loop of ${cyc.length} nodes`, 3000);
   } else { glideOn = false; cyc = null; }
   document.getElementById('glidebtn').textContent = 'Glide: ' + (glideOn ? 'on' : 'off');
   setAuto(glideOn);
@@ -1421,7 +1434,7 @@ function setCmp(b) {
   showCmp(); prioritise(here);
 }
 cmpBtn.onclick = () => { if (CMP) setCmp(!cmpOn); };
-window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
+window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
