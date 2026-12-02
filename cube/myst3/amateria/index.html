@@ -47,7 +47,7 @@
   <button id="glidebtn" title="Glide round the longest loop of rendered walks through here, without stopping, the view turning smoothly ahead of each turn">Glide: off</button>
   <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
-  <button id="ratebtn" title="How fast you walk: very fast (2.7 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
+  <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
@@ -366,7 +366,7 @@ function render() {
 // a walk is decoded as it plays (WebCodecs), forward or backward, a few frames ahead: nothing waits on a click,
 // and only a handful of frames sit on the graphics card. Close-ups (640x360) are decoded whole as they load.
 // Where WebCodecs is missing, each walk's frames are decoded by seeking a video element, as the walk viewer does.
-let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS = 36; let DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 60 very fast, 36 fast, 20 medium, 15 slow; fast was 24 until the maintainer, 1 December 2026: make fast faster); walks without frame times play at VFPS, the view capped at DFPS
+let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS = 36; let DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 48 very fast (60 until the maintainer found it too fast), 36 fast, 20 medium, 15 slow; fast was 24 until the maintainer, 1 December 2026: make fast faster); walks without frame times play at VFPS, the view capped at DFPS
 // each walk's frame count, by its length (22 or 39; walks/frames.json, from toho_finish.py); 22 where not listed
 let WN = WJ; const WNready = Promise.resolve();
 const wn = id => (WN[id] && WN[id].n) || N;                     // RING: frames decoded and on the card at once (the one on show, those ahead)
@@ -508,9 +508,9 @@ async function seekFrames(blob, n, opts) {
 
 // ---- the walk on a sphere round the eye
 const wmat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false,
-  uniforms: { map: { value: null }, map2: { value: null }, mixv: { value: 0 }, squash: { value: 0.35 }, gain: { value: 1 }, backBlack: { value: 0 } },
+  uniforms: { map: { value: null }, map2: { value: null }, mixv: { value: 0 }, mblur: { value: 0 }, yblur: { value: 0 }, fdir: { value: 1 }, squash: { value: 0.35 }, gain: { value: 1 }, backBlack: { value: 0 } },
   vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D map, map2; uniform float squash, gain, backBlack, mixv; varying vec3 vD;
+  fragmentShader: `uniform sampler2D map, map2; uniform float squash, gain, backBlack, mixv, mblur, yblur, fdir; varying vec3 vD;
 // two 180-degree fisheyes side by side (walk_ends.py --dual-fisheye 180 --fill-square --squash 0.35): the left looking
 // along the walk (x right, y down), the right straight back (x the walk's left)
 vec3 eye(sampler2D m, vec3 q, float side) {
@@ -522,10 +522,24 @@ vec3 eye(sampler2D m, vec3 q, float side) {
   float y = 2.0 * f.y - 1.0; y += squash * (sin(1.5707963 * y) - y); f.y = 0.5 + 0.5 * y;
   f.x = (f.x + side) * 0.5;
   return texture2D(m, vec2(f.x, 1.0 - f.y)).rgb; }
-void main(){ vec3 d = normalize(vD), w = vec3(d.x, -d.y, -d.z);       // the walk's right, down, forward
+vec3 both(vec3 w) {                                       // one direction from both fisheyes, and the next frame by mixv
   float k = smoothstep(-0.0005, 0.0005, w.z);
   vec3 c = mix(eye(map, vec3(-w.x, w.y, -w.z), 1.0) * (1.0 - backBlack), eye(map, w, 0.0), k);
-  if (mixv > 0.0) c = mix(c, mix(eye(map2, vec3(-w.x, w.y, -w.z), 1.0) * (1.0 - backBlack), eye(map2, w, 0.0), k), mixv);   // a zip's motion blur: the frame before   // backBlack: the 360 close-up shows only the half ahead (no join in a wide fisheye)
+  if (mixv > 0.0) c = mix(c, mix(eye(map2, vec3(-w.x, w.y, -w.z), 1.0) * (1.0 - backBlack), eye(map2, w, 0.0), k), mixv);
+  return c; }
+void main(){ vec3 d = normalize(vD), w = vec3(d.x, -d.y, -d.z);       // the walk's right, down, forward
+  vec3 c;
+  if (mblur > 0.0 || yblur != 0.0) {                      // Glide's motion blur
+    vec3 F = vec3(0.0, 0.0, fdir), t = F - w * dot(w, F); float st = length(t); t = st > 1e-5 ? t / st : vec3(0.0);
+    c = vec3(0.0); float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);   // a per-pixel offset: noise, not copies
+    for (int i = 0; i < 7; i++) {
+      float u = (float(i) + j) / 7.0 - 0.5, a = mblur * st * u, b = yblur * u;
+      vec3 q = normalize(w * cos(a) + t * sin(a));
+      q = vec3(q.x * cos(b) + q.z * sin(b), q.y, -q.x * sin(b) + q.z * cos(b));
+      c += both(q);
+    }
+    c /= 7.0;
+  } else c = both(w);   // a zip's motion blur: the frame before   // backBlack: the 360 close-up shows only the half ahead (no join in a wide fisheye)
   // the frames hold sRGB values: made linear, then encoded for wherever this draws (the screen, or the fisheye's cube
   // map, which keeps linear values; drawn raw into it they were encoded twice and came out light)
   gl_FragColor = vec4(gain * mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)), 1.0);
@@ -1346,7 +1360,7 @@ let glideFrom = null, glideU = null;                   // glideFrom { t, yaw, pi
 const GLIDE_W = 2.5, GLIDE_LEAD = 0.8;                   // the window and its lead, eye heights along the loop
 let glideLast = null, glideOff = 0, glideOffP = 0, glideT = null, glidePrevY = null, bankF = 0;
 function glideView(now) {                                // the view along the loop, at each draw; a drag adds an offset that eases back
-  if (!glideOn || !cyc) { if (roll) roll = 0; glideLast = null; return; }
+  if (!glideOn || !cyc) { if (roll) roll = 0; glideLast = null; wmat.uniforms.mblur.value = 0; wmat.uniforms.yblur.value = 0; return; }
   const w = walking, L = cyc.length;
   const step = i => { const a = cyc[((i % L) + L) % L], b = cyc[(((i + 1) % L) + L) % L]; return movesOut(a).find(s => s.to === b); };
   const len = i => { const st = step(i), wf = st && walkFor(cyc[((i % L) + L) % L], st.to), e = wf && WJ[wf[0]]; return (e && e.len) || 2; };
@@ -1385,9 +1399,11 @@ function glideView(now) {                                // the view along the l
   // banked turns (the maintainer, 1 December 2026: "I was thinking banked turns"): the view rolled into the turn, a
   // quarter of the turn rate (degrees a second) at most 15 degrees, smoothed over 0.3 s
   if (glidePrevY !== null && dt > 0) {
-    const rate = (((ty - glidePrevY) % 360 + 540) % 360 - 180) / dt, want = Math.max(-15, Math.min(15, rate * 0.25));
+    const rate = (((ty - glidePrevY) % 360 + 540) % 360 - 180) / dt, want = Math.max(-30, Math.min(30, rate * 0.5));   // (a quarter, at most 15, until the maintainer: more dramatic)
     bankF += (want - bankF) * Math.min(1, dt / 0.3);
+    wmat.uniforms.yblur.value = Math.max(-0.04, Math.min(0.04, rate / 30 * Math.PI / 180));   // motion blur: the turn in a 30th of a second
   }
+  wmat.uniforms.mblur.value = 0.03 * 0.045 * VFPS; wmat.uniforms.fdir.value = walking && walking.back ? -1 : 1;   // and the travel: 0.03 radian a second at 1 eye height a second
   glidePrevY = ty; roll = bankF;
   yaw = ty + glideOff; pitch = Math.max(-89, Math.min(89, tp + glideOffP)); glideLast = { yaw, pitch };
 }
@@ -1414,8 +1430,8 @@ function setAuto(b) {
   const upd = () => { fsb.textContent = 'Full screen: ' + (fsEl() ? 'on' : 'off'); dispatchEvent(new Event('resize')); };
   fsb.onclick = () => { Promise.resolve(fsEl() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : (de.requestFullscreen || de.webkitRequestFullscreen).call(de)).then(upd, upd); menu.classList.remove('open'); };
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
-{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 60: 'very fast', 36: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
-  rb.onclick = () => { VFPS = { 20: 15, 15: 36, 36: 60, 60: 20 }[VFPS] || 20; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
+{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 48: 'very fast', 36: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
+  rb.onclick = () => { VFPS = { 20: 15, 15: 36, 36: 48, 48: 20 }[VFPS] || 20; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
   // the frame rate on its own (the maintainer, 30 November 2026: 20 should be available, and try 16): full (the
   // default since the beat was measured: walks timed to one speed) or 20, 16, 24 a second (every frame once a draw, the
   // walk's own speed), kept in localStorage
