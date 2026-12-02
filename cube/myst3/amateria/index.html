@@ -47,7 +47,7 @@
   <button id="glidebtn" title="Glide round the longest loop of rendered walks through here, without stopping, the view turning smoothly ahead of each turn">Glide: off</button>
   <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
-  <button id="ratebtn" title="How fast you walk: fast (1.6 eye heights a second), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
+  <button id="ratebtn" title="How fast you walk: very fast (2.7 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
@@ -366,7 +366,7 @@ function render() {
 // a walk is decoded as it plays (WebCodecs), forward or backward, a few frames ahead: nothing waits on a click,
 // and only a handful of frames sit on the graphics card. Close-ups (640x360) are decoded whole as they load.
 // Where WebCodecs is missing, each walk's frames are decoded by seeking a video element, as the walk viewer does.
-let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS = 36; let DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 36 fast, 20 medium, 15 slow; fast was 24 until the maintainer, 1 December 2026: make fast faster); walks without frame times play at VFPS, the view capped at DFPS
+let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS = 36; let DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 60 very fast, 36 fast, 20 medium, 15 slow; fast was 24 until the maintainer, 1 December 2026: make fast faster); walks without frame times play at VFPS, the view capped at DFPS
 // each walk's frame count, by its length (22 or 39; walks/frames.json, from toho_finish.py); 22 where not listed
 let WN = WJ; const WNready = Promise.resolve();
 const wn = id => (WN[id] && WN[id].n) || N;                     // RING: frames decoded and on the card at once (the one on show, those ahead)
@@ -422,7 +422,7 @@ function walkPlan(id, n, back) {
   // with the view capped (20, 16, 24 a second), every frame once a draw at the walk's own speed: frame times there
   // beat against the draws (frames held and skipped, measured with mv3d/pc/display_sim.py, 30 November 2026); a zip
   // keeps its times (its speed is the point, and its blur hides the beat)
-  if (cap && speedMul === 1) return { idx: null, T: null, oneEach: true, key: 'each' };
+  if (cap && speedMul === 1 && !glideOn) return { idx: null, T: null, oneEach: true, key: 'each' };
   const T = walkTimes(id, n, back); if (!T) return null;
   const gap = 1000 / (cap ? DFPS : 30) - 2, idx = [0];
   for (let k = 1; k < n - 1; k++) if (T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
@@ -433,7 +433,7 @@ function walkPlan(id, n, back) {
 function walkTimes(id, n, back) {                       // ms from a walk's start to each of its frames, in play order
   const e = WJ[id];
   if (!e || !e.st || e.st.length !== n || !e.len) return null;
-  const D = Math.min(e.len / (0.045 * VFPS * speedMul), (n - 1) / (15 * speedMul)) * 1000;   // speedMul: a zip's fast-forward
+  const D = (glideOn ? e.len / (0.045 * VFPS) : Math.min(e.len / (0.045 * VFPS * speedMul), (n - 1) / (15 * speedMul))) * 1000;   // speedMul: a zip's fast-forward
   return back ? e.st.map((x, k) => (1 - e.st[n - 1 - k]) * D) : e.st.map(x => x * D);
 }
 let speedMul = 1, zipChain = null;                    // a zip under way: its walks still to play (see zipTo)
@@ -592,6 +592,11 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   if (cuT !== null && closing && closing.sphere === w.vid) k = Math.min(NN - 1, Math.round(cuT / closing.T * (NN - 1)));   // tests: the video held with the camera
   if (k > w.k && !p.got[k]) { while (k > w.k && !p.got[k]) k--; w.stalls++; p.nudge && p.nudge(); if (w.T) w.t0 = now - (w.T[Math.min(NN - 1, k + 1)] - 1); else if (ticks === null) w.t0 = now - (k + 0.999) * 1000 / VFPS; }
   if (k !== w.k) { const before = wmat.uniforms.map.value; w.k = k; wmat.uniforms.map.value = p.got[k]; wmat.uniforms.map2.value = w.blur ? (p.got[k - 1] || before) : p.got[k]; wmat.uniforms.mixv.value = w.blur ? 0.45 : 0; p.feed(k + RING - (w.blur ? 3 : 1)); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
+  if (glideOn && w.T && !w.blur) {                       // Glide: the frame blended into the next by the time between them
+    const k1 = w.k + 1;
+    if (k1 < NN && p.got[k1]) { wmat.uniforms.map2.value = p.got[k1]; wmat.uniforms.mixv.value = Math.max(0, Math.min(1, (now - w.t0 - w.T[w.k]) / Math.max(1, w.T[k1] - w.T[w.k]))); }
+    else wmat.uniforms.mixv.value = 0;
+  }
   if (w.k === NN - 1 && now - w.shownAt >= (w.T ? w.T[NN - 1] - w.T[NN - 2] : 1000 / (w.oneEach ? DFPS : VFPS)) - 1) {
     if (w.done) { walking = null; p.close(); w.done(); return; }
     walking = null; p.close(); if (w.stalls) console.log('walk held', w.stalls, 'times');
@@ -1409,8 +1414,8 @@ function setAuto(b) {
   const upd = () => { fsb.textContent = 'Full screen: ' + (fsEl() ? 'on' : 'off'); dispatchEvent(new Event('resize')); };
   fsb.onclick = () => { Promise.resolve(fsEl() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document) : (de.requestFullscreen || de.webkitRequestFullscreen).call(de)).then(upd, upd); menu.classList.remove('open'); };
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, upd); }
-{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 36: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
-  rb.onclick = () => { VFPS = { 20: 15, 15: 36, 36: 20 }[VFPS] || 20; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
+{ const rb = document.getElementById('ratebtn'), show = () => { rb.textContent = `Walk speed: ${{ 60: 'very fast', 36: 'fast', 20: 'medium', 15: 'slow' }[VFPS]}`; document.getElementById('fpsbtn').textContent = 'Frame rate: ' + (cap ? DFPS + ' fps' : 'full'); };
+  rb.onclick = () => { VFPS = { 20: 15, 15: 36, 36: 60, 60: 20 }[VFPS] || 20; localStorage.setItem('amatWalkSpeed', VFPS); show(); };
   // the frame rate on its own (the maintainer, 30 November 2026: 20 should be available, and try 16): full (the
   // default since the beat was measured: walks timed to one speed) or 20, 16, 24 a second (every frame once a draw, the
   // walk's own speed), kept in localStorage
@@ -1434,7 +1439,7 @@ function setCmp(b) {
   showCmp(); prioritise(here);
 }
 cmpBtn.onclick = () => { if (CMP) setCmp(!cmpOn); };
-window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
+window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
