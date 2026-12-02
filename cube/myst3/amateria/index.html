@@ -48,7 +48,7 @@
   <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
-  <button id="sndbtn" title="The game's own sounds: each place's ambience, and the age's music">Sound: on</button>
+  <button id="ausndbtn" title="The game's own sounds: each place's ambience, and the age's music">Sound: on</button>
   <button id="musbtn" title="The age's music (with Sound on)">Music: on</button>
   <button id="stagebtn" title="Which of the music's four stages plays: in the game it moves on as the age's puzzles are solved (1 the theme, 2 metal and squeals, 3 seagulls and a bell tree, 4 the last)">Music stage: 1</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
@@ -994,7 +994,7 @@ const up = e => {
   if (down && !down.moved && ptr.size === 0 && inClose) cuLeave();
   else if (down && !down.moved && ptr.size === 0 && here && !busy && !inClose) {
     const s = spotAt(here, rayAt(e.clientX, e.clientY));
-    if (s && s.to) move(s); else if (s && s.frame) closeup(s); else if (s && s.kind === 'movie' && DOORS[s.args[1]]) openDoor(s);
+    if (s && s.to) move(s); else if (s && s.frame) closeup(s); else if (s && s.kind === 'movie' && DOORS[s.args[1]]) openDoor(s); else if (s && s.kind === 'movie') playMovie(s);
   }
   if (ptr.size === 0) down = null;
 };
@@ -1584,12 +1584,38 @@ addEventListener('pointerdown', auStart, true); addEventListener('keydown', auSt
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick); }
-{ const sb = document.getElementById('sndbtn'), mb = document.getElementById('musbtn'), show = () => { sb.textContent = 'Sound: ' + (AU.on ? 'on' : 'off'); mb.textContent = 'Music: ' + (AU.music ? 'on' : 'off'); };
+{ const sb = document.getElementById('ausndbtn'), mb = document.getElementById('musbtn'), show = () => { sb.textContent = 'Sound: ' + (AU.on ? 'on' : 'off'); mb.textContent = 'Music: ' + (AU.music ? 'on' : 'off'); };
   sb.onclick = () => { AU.on = !AU.on; localStorage.setItem('amatSound', AU.on ? 'on' : 'off'); if (AU.ctx) { if (AU.on) { AU.ctx.resume(); AU.node = null; } else AU.ctx.suspend(); } else auStart(); show(); };
   mb.onclick = () => { AU.music = !AU.music; localStorage.setItem('amatMusic', AU.music ? 'on' : 'off'); if (AU.M) AU.M.bus.gain.setTargetAtTime(AU.music ? 1 : 0, AU.ctx.currentTime, 0.5); show(); };
   const st = document.getElementById('stagebtn'), showSt = () => st.textContent = 'Music stage: ' + musicStage;
   st.onclick = () => { musicStage = musicStage % 4 + 1; localStorage.setItem('amatMusicStage', musicStage); showSt(); if (AU.ctx) auMusicStart(false); };
   showSt(); show(); }
+const MOV = {}; fetch(MEDIA + 'movies/movies.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => Object.assign(MOV, j)).catch(() => {});
+let movieOn = null;
+// as the game plays them (moviePlay...Trans: flat over the whole screen, the view locked): the movie over the page,
+// letterboxed, faded in over the view; where its first frame matches the node (movies.json err under 12 levels, its width not at the search's lower limit of 50) the
+// view is turned and narrowed to it first, so the cut is seamless; the destination node set behind it before it fades out
+async function playMovie(s) {
+  const mid = s.op === 150 ? s.args[0] : s.args[1], to = s.op === 150 ? 0 : s.args[0], key = here.slice(0, 4) + '-' + mid, d = MOV[key];
+  if (!d || busy) return;
+  busy = true; const from = here, dest = to ? from.slice(0, 5) + String(to).padStart(4, '0') : null;
+  const ov = document.createElement('div'); ov.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;transition:opacity .35s;z-index:5;display:flex;align-items:center;justify-content:center;pointer-events:none';
+  const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.playsInline = true; v.preload = 'auto'; v.muted = !(AU.on && AU.ctx);
+  v.style.cssText = 'width:100%;height:100%;object-fit:contain'; ov.appendChild(v); document.body.appendChild(ov);
+  v.src = MEDIA + 'movies/' + key + '.mp4';
+  busyEl.style.display = 'block'; busyEl.textContent = 'loading the movie…';
+  await new Promise(res => { v.oncanplaythrough = res; v.onerror = res; setTimeout(res, 20000); });
+  busyEl.style.display = 'none';
+  if (v.error) { ov.remove(); busy = false; if (dest) go(dest); return; }
+  const f0 = fov;
+  if (d.err < 12 && d.fov > 50) { await turnQuick(d.h, d.p, 450); await animate(300, t => { fov = f0 + (d.fov - f0) * t * t * (3 - 2 * t); }); }
+  movieOn = { v }; ov.style.opacity = 1;
+  await v.play().catch(() => { v.muted = true; return v.play(); }).catch(() => {});
+  await new Promise(res => { v.onended = res; v.onerror = res; setTimeout(res, (d.dur + 5) * 1000); });
+  if (dest) await go(dest, true, false);
+  fov = f0; ov.style.opacity = 0; await new Promise(r => setTimeout(r, 400)); ov.remove(); movieOn = null;
+  busy = false;
+}
 function setAuto(b) {
   if (!b && glideOn) { glideOn = false; cyc = null; document.getElementById('glidebtn').textContent = 'Glide: off'; }
   autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
@@ -1627,7 +1653,7 @@ function setCmp(b) {
   showCmp(); prioritise(here);
 }
 cmpBtn.onclick = () => { if (CMP) setCmp(!cmpOn); };
-window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
+window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, playMovie: () => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && holds(x.cond)); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
