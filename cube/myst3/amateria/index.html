@@ -48,6 +48,8 @@
   <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
+  <button id="sndbtn" title="The game's own sounds: each place's ambience, and the age's music">Sound: on</button>
+  <button id="musbtn" title="The age's music (with Sound on)">Music: on</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
@@ -1425,6 +1427,122 @@ function setGlide(b) {
   setAuto(glideOn);
 }
 document.getElementById('glidebtn').onclick = () => setGlide(!glideOn);
+const AU = { ctx: null, on: localStorage.getItem('amatSound') !== 'off', music: localStorage.getItem('amatMusic') !== 'off', S: null, buf: new Map(), loops: new Map(), node: null, cue: null, cueAt: 0, cueLast: 0, M: null };
+fetch(MEDIA + 'sound/sound.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => { AU.S = j; }).catch(() => {});
+function auBuf(id) {                                     // a sound's decoded buffer, fetched once
+  if (!AU.buf.has(id)) AU.buf.set(id, fetch(MEDIA + 'sound/' + AU.S.files[id]).then(r => r.arrayBuffer()).then(b => AU.ctx.decodeAudioData(b)).catch(() => null));
+  return AU.buf.get(id);
+}
+function auLR(head, ang) {                               // ScummVM's compute3DVolumes: [left, right] 0-100
+  if (head === null || head === undefined || !ang) return [100, 100];
+  let d = head - yaw; d = ((d % 360) + 540) % 360 - 180;
+  const T = [[-180, 50, 50], [-90, 100, 0], [0, 100, 100], [90, 0, 100], [180, 50, 50]];
+  let q = 0; while (d < T[q][0] || d > T[q + 1][0]) q++;
+  const f = (d - T[q][0]) / (T[q + 1][0] - T[q][0]); let l = T[q][1] + (T[q + 1][1] - T[q][1]) * f, r = T[q][2] + (T[q + 1][2] - T[q][2]) * f;
+  l += (100 - ang) * (100 - l) / 100; r += (100 - ang) * (100 - r) / 100; return [l, r];
+}
+function auPlay(id, vol, head, ang, loop, out) {         // a source through gain and pan; resolves to its handle
+  return auBuf(id).then(b => {
+    if (!b || !AU.ctx) return null;
+    const src = AU.ctx.createBufferSource(), g = AU.ctx.createGain(), p = AU.ctx.createStereoPanner();
+    src.buffer = b; src.loop = !!loop; src.connect(g).connect(p).connect(out || AU.ctx.destination);
+    const h = { id, src, g, p, vol, head, ang, ended: false, startedAt: AU.ctx.currentTime }; src.onended = () => { h.ended = true; };
+    auAim(h, 0); src.start(); return h;
+  });
+}
+function auAim(h, ramp) {                                // level and balance for the view now
+  const [l, r] = auLR(h.head, h.ang), m = Math.max(l, r), t = AU.ctx.currentTime;
+  const gain = (h.mute ? 0 : h.vol / 100) * m / 100, pan = l === r ? 0 : l > r ? -(l - r) / l : (r - l) / r;
+  if (ramp) h.g.gain.setTargetAtTime(gain, t, ramp); else h.g.gain.setValueAtTime(gain, t);
+  h.p.pan.setTargetAtTime(pan, t, 0.05);
+}
+function auNode(n) {                                     // the ambience of node n
+  const S = AU.S; if (!S || !AU.ctx) return;
+  const e = S.nodes[n] || S.nodes[n.slice(0, 4) + '-default'] || { loops: [], cue: null };
+  const want = new Map(e.loops.map(([id, vol, head, ang]) => [id, { vol, head, ang }]));
+  for (const [id, h] of AU.loops) if (!want.has(id)) { if (h.then) { AU.loops.delete(id); continue; } h.g.gain.setTargetAtTime(0, AU.ctx.currentTime, 0.7); setTimeout(() => { try { h.src.stop(); } catch (x) {} }, 3000); AU.loops.delete(id); }
+  for (const [id, w] of want) {
+    const h = AU.loops.get(id);
+    if (h && h.then) continue;                           // still loading
+    if (h) { Object.assign(h, w); auAim(h, 0.7); }
+    else { const pr = auPlay(id, w.vol, w.head, w.ang, true).then(x => { if (!x) { AU.loops.delete(id); return; } if (AU.loops.get(id) !== pr) { try { x.src.stop(); } catch (y) {} return; } x.g.gain.value = 0; AU.loops.set(id, x); auAim(x, 0.7); }); AU.loops.set(id, pr); }
+  }
+  AU.cue = e.cue; AU.cueAt = 0;
+}
+// the music: stage 1, its groups as the script sets them up (ticks of 1/30 s)
+const TK = 1 / 30, rnd = (a, b) => a + Math.random() * (b - a);
+function auMusicStart() {
+  if (AU.M || !AU.ctx || !AU.S) return;
+  AU.M = { bus: AU.ctx.createGain(), playing: new Map(), groups: null, intro: null, t: AU.ctx.currentTime };
+  AU.M.bus.gain.value = AU.music ? 1 : 0; AU.M.bus.connect(AU.ctx.destination);
+  const playing = id => { const h = AU.M.playing.get(id); return !!h && !h.ended; };
+  const play = (id, vol, fin, dur, fout) => auPlay(id, vol, null, 0, dur !== undefined, AU.M.bus).then(h => {   // dur: held that long (looped), then faded
+    if (!h) { AU.M.playing.set(id, { ended: true }); return; } AU.M.playing.set(id, h); const t = AU.ctx.currentTime;
+    if (fin) { h.g.gain.setValueAtTime(0, t); h.g.gain.linearRampToValueAtTime(vol / 100, t + fin * TK); }
+    if (dur !== undefined) { const end = t + (fin + dur) * TK; h.g.gain.setValueAtTime(vol / 100, end); h.g.gain.linearRampToValueAtTime(0, end + fout * TK); h.src.stop(end + fout * TK + 0.1); }
+  });
+  const pad1 = () => playing(927);
+  const G = (ids, mode, dmin, dmax, cond, playFn, after) => ({ ids, mode, dmin, dmax, cond, playFn, after, timer: null, last: 0 });
+  AU.M.groups = [
+    G([927, 928], 'next', 0, 0, () => true, id => id === 927 ? play(927, 40, 90, rnd(3600, 5400), 90) : play(928, 40)),
+    G([929], 'random', 900, 1800, pad1, () => play(929, 40, 0, rnd(600, 1200), 450)),
+    G([931], 'random', 600, 1200, pad1, () => play(931, 50, 0, 450, 300)),
+    G([932], 'random', 600, 1200, () => true, () => play(932, 35, 0, 660, 900), 928),
+    G([933, 934, 935, 936, 937, 938, 939, 940], 'random', 600, 1200, () => true, id => play(id, 50)),
+    G([941], 'random', 1500, 2700, pad1, () => play(941, 60)),
+    G([942, 943, 944, 945, 946], 'random', 600, 1200, () => true, id => play(id, 50)),
+    G([947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957], 'next', 450, 750, pad1, id => play(id, 40)),
+  ];
+  AU.M.introP = true; AU.M.playing.set(930, { ended: false }); play(930, 55);   // the theme in full first
+}
+function auMusicTick(dt) {
+  const M = AU.M; if (!M || !M.groups) return;
+  const playing = id => { const h = M.playing.get(id); return !!h && !h.ended; };
+  if (M.introP) { const h = M.playing.get(930); if (!h || !h.ended) return; M.introP = null; }
+  if ((playing(928) || playing(932)) && playing(929) && M.playing.get(929).g) { const h = M.playing.get(929); h.g.gain.setTargetAtTime(0, AU.ctx.currentTime, 0.3); h.src.stop(AU.ctx.currentTime + 1.5); h.ended = true; }
+  for (const g of M.groups) {
+    if (!g.cond() || g.ids.some(playing)) continue;
+    if (g.timer === null) { g.timer = rnd(g.dmin, g.dmax) * TK; g.ready = false; }
+    g.timer -= dt; if (g.timer > 0) continue;
+    if (g.after && !(playing(g.after) && M.playing.get(g.after).startedAt > AU.ctx.currentTime - 0.2)) continue;   // waits for the other to start   // waits for the other to start
+    let id;
+    if (g.mode === 'next') { const i = g.ids.indexOf(g.last); id = g.ids[(i + 1) % g.ids.length]; }
+    else { do id = g.ids[Math.floor(Math.random() * g.ids.length)]; while (g.ids.length > 1 && id === g.last); }
+    g.last = id; g.timer = null; M.playing.set(id, { ended: false }); g.playFn(id);
+  }
+}
+function auStart() {                                     // on the first click or key
+  if (AU.ctx || !AU.on) return;
+  AU.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const go = () => { if (!AU.S) { setTimeout(go, 300); return; } AU.node = null; auMusicStart(); };
+  go();
+}
+addEventListener('pointerdown', auStart, true); addEventListener('keydown', auStart, true);
+{ let last = performance.now();
+  const tick = () => {
+    const now = performance.now(), dt = Math.min(0.5, (now - last) / 1000); last = now;
+    if (AU.ctx && AU.on && AU.S) {
+      if (here && here !== AU.node) { AU.node = here; auNode(here); }
+      for (const h of AU.loops.values()) if (h && !h.then && h.head !== null && h.head !== undefined) auAim(h, 0.05);
+      if (AU.cue) {                                      // the cue sheet
+        const [cid, vol, head, ang] = AU.cue, c = AU.S.cues[cid];
+        if (c) {
+          if (!AU.cueAt) AU.cueAt = now + rnd(c[0], c[1]) * TK * 1000;
+          else if (now >= AU.cueAt) {
+            AU.cueAt = 0; let id; do id = c[2][Math.floor(Math.random() * c[2].length)]; while (c[2].length > 1 && id === AU.cueLast); AU.cueLast = id;
+            auPlay(id, vol, head === 32766 ? Math.random() * 360 : head, ang, false);
+          }
+        }
+      }
+      auMusicTick(dt);
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick); }
+{ const sb = document.getElementById('sndbtn'), mb = document.getElementById('musbtn'), show = () => { sb.textContent = 'Sound: ' + (AU.on ? 'on' : 'off'); mb.textContent = 'Music: ' + (AU.music ? 'on' : 'off'); };
+  sb.onclick = () => { AU.on = !AU.on; localStorage.setItem('amatSound', AU.on ? 'on' : 'off'); if (AU.ctx) { if (AU.on) { AU.ctx.resume(); AU.node = null; } else AU.ctx.suspend(); } else auStart(); show(); };
+  mb.onclick = () => { AU.music = !AU.music; localStorage.setItem('amatMusic', AU.music ? 'on' : 'off'); if (AU.M) AU.M.bus.gain.setTargetAtTime(AU.music ? 1 : 0, AU.ctx.currentTime, 0.5); show(); };
+  show(); }
 function setAuto(b) {
   if (!b && glideOn) { glideOn = false; cyc = null; document.getElementById('glidebtn').textContent = 'Glide: off'; }
   autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
@@ -1462,7 +1580,7 @@ function setCmp(b) {
   showCmp(); prioritise(here);
 }
 cmpBtn.onclick = () => { if (CMP) setCmp(!cmpOn); };
-window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
+window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && holds(s.cond)); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
