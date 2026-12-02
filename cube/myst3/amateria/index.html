@@ -50,6 +50,7 @@
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="sndbtn" title="The game's own sounds: each place's ambience, and the age's music">Sound: on</button>
   <button id="musbtn" title="The age's music (with Sound on)">Music: on</button>
+  <button id="stagebtn" title="Which of the music's four stages plays: in the game it moves on as the age's puzzles are solved (1 the theme, 2 metal and squeals, 3 seagulls and a bell tree, 4 the last)">Music stage: 1</button>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
@@ -1469,52 +1470,96 @@ function auNode(n) {                                     // the ambience of node
   }
   AU.cue = e.cue; AU.cueAt = 0;
 }
-// the music: stage 1, its groups as the script sets them up (ticks of 1/30 s)
+// the music: the stage's groups as the script sets them up (ticks of 1/30 s). A group: its sounds, 'next' (in order)
+// or 'random' (never the same twice), its delay range (or a function giving it), the condition it waits on, how its
+// sound is played, and 'after': a sound it starts with (when that one is at its start, or a loop at a loop's start)
 const TK = 1 / 30, rnd = (a, b) => a + Math.random() * (b - a);
-function auMusicStart() {
-  if (AU.M || !AU.ctx || !AU.S) return;
-  AU.M = { bus: AU.ctx.createGain(), playing: new Map(), groups: null, intro: null, t: AU.ctx.currentTime };
-  AU.M.bus.gain.value = AU.music ? 1 : 0; AU.M.bus.connect(AU.ctx.destination);
-  const playing = id => { const h = AU.M.playing.get(id); return !!h && !h.ended; };
-  const play = (id, vol, fin, dur, fout) => auPlay(id, vol, null, 0, dur !== undefined, AU.M.bus).then(h => {   // dur: held that long (looped), then faded
-    if (!h) { AU.M.playing.set(id, { ended: true }); return; } AU.M.playing.set(id, h); const t = AU.ctx.currentTime;
+let musicStage = +(localStorage.getItem('amatMusicStage') || 1);
+function auStages(M) {                                   // stages 1-4: the music script's nodes 1000-1003
+  const playing = id => { const h = M.playing.get(id); return !!h && !h.ended; };
+  const play = (id, vol, fin = 0, dur, fout = 0) => auPlay(id, vol, null, 0, dur !== undefined, M.bus).then(h => {   // dur: held that long (looped), then faded; Infinity: held
+    if (!h) { M.playing.set(id, { ended: true }); return; } M.playing.set(id, h); h.loopDur = dur !== undefined ? h.src.buffer.duration : 0; const t = AU.ctx.currentTime;
     if (fin) { h.g.gain.setValueAtTime(0, t); h.g.gain.linearRampToValueAtTime(vol / 100, t + fin * TK); }
-    if (dur !== undefined) { const end = t + (fin + dur) * TK; h.g.gain.setValueAtTime(vol / 100, end); h.g.gain.linearRampToValueAtTime(0, end + fout * TK); h.src.stop(end + fout * TK + 0.1); }
+    if (dur !== undefined && dur !== Infinity) { const end = t + (fin + dur) * TK; h.g.gain.setValueAtTime(vol / 100, end); h.g.gain.linearRampToValueAtTime(0, end + fout * TK); h.src.stop(end + fout * TK + 0.1); }
   });
-  const pad1 = () => playing(927);
-  const G = (ids, mode, dmin, dmax, cond, playFn, after) => ({ ids, mode, dmin, dmax, cond, playFn, after, timer: null, last: 0 });
-  AU.M.groups = [
-    G([927, 928], 'next', 0, 0, () => true, id => id === 927 ? play(927, 40, 90, rnd(3600, 5400), 90) : play(928, 40)),
-    G([929], 'random', 900, 1800, pad1, () => play(929, 40, 0, rnd(600, 1200), 450)),
-    G([931], 'random', 600, 1200, pad1, () => play(931, 50, 0, 450, 300)),
-    G([932], 'random', 600, 1200, () => true, () => play(932, 35, 0, 660, 900), 928),
-    G([933, 934, 935, 936, 937, 938, 939, 940], 'random', 600, 1200, () => true, id => play(id, 50)),
-    G([941], 'random', 1500, 2700, pad1, () => play(941, 60)),
-    G([942, 943, 944, 945, 946], 'random', 600, 1200, () => true, id => play(id, 50)),
-    G([947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957], 'next', 450, 750, pad1, id => play(id, 40)),
+  const G = (ids, mode, d, cond, playFn, after, onPlay) => ({ ids, mode, d, cond: cond || (() => true), playFn, after, onPlay, timer: null, last: 0 });
+  if (musicStage === 1) {
+    const pad1 = () => playing(927);
+    M.fadeWhen = [929, [928, 932]];                      // pad2 faded out while the ghost or the ostinato plays
+    return [
+      G([927, 928], 'next', [0, 0], null, id => id === 927 ? play(927, 40, 90, rnd(3600, 5400), 90) : play(928, 40)),
+      G([929], 'random', [900, 1800], pad1, () => play(929, 40, 0, rnd(600, 1200), 450)),
+      G([931], 'random', [600, 1200], pad1, () => play(931, 50, 0, 450, 300)),
+      G([932], 'random', [600, 1200], null, () => play(932, 35, 0, 660, 900), 928),
+      G([933, 934, 935, 936, 937, 938, 939, 940], 'random', [600, 1200], null, id => play(id, 50)),
+      G([941], 'random', [1500, 2700], pad1, () => play(941, 60)),
+      G([942, 943, 944, 945, 946], 'random', [600, 1200], null, id => play(id, 50)),
+      G([947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957], 'next', [450, 750], pad1, id => play(id, 40)),
+    ];
+  }
+  if (musicStage === 2) {
+    M.playing.set(958, { ended: false }); play(958, 50, 90, Infinity);   // the pad, held
+    return [
+      G([959, 960], 'random', [600, 1200], null, id => play(id, 50)),
+      G([961, 962, 963], 'random', [900, 1500], null, id => play(id, 50)),
+      G([964, 965, 966, 967], 'random', [1050, 1350], null, id => play(id, 60)),
+      G([968, 969, 970], 'random', [1050, 1800], null, id => play(id, 50)),
+      G([971, 972, 973], 'next', [450, 900], null, id => play(id, 40), 958),
+    ];
+  }
+  if (musicStage === 3) {
+    M.playing.set(974, { ended: false }); play(974, 50, 90, Infinity); M.alt = 0;   // the pad, held; the two melody sets take turns
+    const A = G([982, 983, 984, 985, 986], 'next', [450, 900], () => M.alt === 0, id => play(id, 50));
+    const B = G([987, 988, 989, 990, 991], 'next', [450, 900], () => M.alt === 1, id => play(id, 50), 974);
+    for (const g of [A, B]) g.onPlay = id => { if (id === g.ids[g.ids.length - 1]) M.alt = 1 - M.alt; };
+    return [
+      G([975], 'random', [4200, 4200], null, () => play(975, 50, 180, 3900, 360), 974),
+      G([976, 977, 978], 'random', [600, 1800], null, id => play(id, 60)),
+      G([979, 980, 981], 'random', [900, 1500], null, id => play(id, 30)),
+      A, B,
+    ];
+  }
+  M.mel = [300, 600]; M.pad = 992;                       // stage 4: the pads in turn; the melodies with the pad, their wait set by the last melody
+  return [
+    G([992, 993], 'next', [0, 0], null, id => { M.pad = id; return id === 992 ? play(992, 50, 30, 5686, 30) : play(993, 50, 30, 2376, 30); }),
+    G([994, 995, 996], 'random', [600, 900], null, id => play(id, 50)),
+    G([997, 998, 999, 1000], 'random', [450, 1200], null, id => play(id, 50)),
+    G([1001, 1002, 1003], 'next', () => M.mel, null, id => { if (id === 1001) M.mel = [300, 600]; if (id === 1003) M.mel = [1800, 5400]; return play(id, 50); }, () => M.pad),
   ];
-  AU.M.introP = true; AU.M.playing.set(930, { ended: false }); play(930, 55);   // the theme in full first
+}
+function auMusicStart(intro) {                           // a stage started (intro: the theme in full first, as on entering the age)
+  if (!AU.ctx || !AU.S) return;
+  if (AU.M) { const old = AU.M; old.bus.gain.setTargetAtTime(0, AU.ctx.currentTime, 0.7); setTimeout(() => { for (const h of old.playing.values()) if (h.src) try { h.src.stop(); } catch (x) {} old.bus.disconnect(); }, 4000); }
+  const M = AU.M = { bus: AU.ctx.createGain(), playing: new Map(), groups: null, intro: false, fadeWhen: null };
+  M.bus.gain.value = AU.music ? 1 : 0; M.bus.connect(AU.ctx.destination);
+  if (intro && musicStage === 1) { M.intro = true; M.playing.set(930, { ended: false }); auPlay(930, 55, null, 0, false, M.bus).then(h => M.playing.set(930, h || { ended: true })); }
+  M.groups = auStages(M);
 }
 function auMusicTick(dt) {
   const M = AU.M; if (!M || !M.groups) return;
   const playing = id => { const h = M.playing.get(id); return !!h && !h.ended; };
-  if (M.introP) { const h = M.playing.get(930); if (!h || !h.ended) return; M.introP = null; }
-  if ((playing(928) || playing(932)) && playing(929) && M.playing.get(929).g) { const h = M.playing.get(929); h.g.gain.setTargetAtTime(0, AU.ctx.currentTime, 0.3); h.src.stop(AU.ctx.currentTime + 1.5); h.ended = true; }
+  if (M.intro) { if (playing(930)) return; M.intro = false; }
+  if (M.fadeWhen) { const [f, by] = M.fadeWhen, h = M.playing.get(f); if (h && h.g && !h.ended && by.some(playing)) { h.g.gain.setTargetAtTime(0, AU.ctx.currentTime, 0.3); h.src.stop(AU.ctx.currentTime + 1.5); h.ended = true; } }
+  const atStart = (id, g) => {                           // the other sound (re)started since this group last looked
+    const h = M.playing.get(id); if (!h || h.ended || !h.src) { g.prevPh = null; return false; }
+    const e = AU.ctx.currentTime - h.startedAt, ph = h.loopDur ? e % h.loopDur : e, was = g.prevPh; g.prevPh = ph;
+    return ph < 0.25 || (was !== null && was !== undefined && ph < was);
+  };
   for (const g of M.groups) {
     if (!g.cond() || g.ids.some(playing)) continue;
-    if (g.timer === null) { g.timer = rnd(g.dmin, g.dmax) * TK; g.ready = false; }
+    if (g.timer === null) { const d = typeof g.d === 'function' ? g.d() : g.d; g.timer = rnd(d[0], d[1]) * TK; }
     g.timer -= dt; if (g.timer > 0) continue;
-    if (g.after && !(playing(g.after) && M.playing.get(g.after).startedAt > AU.ctx.currentTime - 0.2)) continue;   // waits for the other to start   // waits for the other to start
+    if (g.after && !atStart(typeof g.after === 'function' ? g.after() : g.after, g)) continue;   // waits for the other to (re)start
     let id;
-    if (g.mode === 'next') { const i = g.ids.indexOf(g.last); id = g.ids[(i + 1) % g.ids.length]; }
+    if (g.mode === 'next') { const k = g.ids.indexOf(g.last); id = g.ids[(k + 1) % g.ids.length]; }
     else { do id = g.ids[Math.floor(Math.random() * g.ids.length)]; while (g.ids.length > 1 && id === g.last); }
-    g.last = id; g.timer = null; M.playing.set(id, { ended: false }); g.playFn(id);
+    g.last = id; g.timer = null; M.playing.set(id, { ended: false }); g.playFn(id); if (g.onPlay) g.onPlay(id);
   }
 }
 function auStart() {                                     // on the first click or key
   if (AU.ctx || !AU.on) return;
   AU.ctx = new (window.AudioContext || window.webkitAudioContext)();
-  const go = () => { if (!AU.S) { setTimeout(go, 300); return; } AU.node = null; auMusicStart(); };
+  const go = () => { if (!AU.S) { setTimeout(go, 300); return; } AU.node = null; auMusicStart(true); };
   go();
 }
 addEventListener('pointerdown', auStart, true); addEventListener('keydown', auStart, true);
@@ -1542,7 +1587,9 @@ addEventListener('pointerdown', auStart, true); addEventListener('keydown', auSt
 { const sb = document.getElementById('sndbtn'), mb = document.getElementById('musbtn'), show = () => { sb.textContent = 'Sound: ' + (AU.on ? 'on' : 'off'); mb.textContent = 'Music: ' + (AU.music ? 'on' : 'off'); };
   sb.onclick = () => { AU.on = !AU.on; localStorage.setItem('amatSound', AU.on ? 'on' : 'off'); if (AU.ctx) { if (AU.on) { AU.ctx.resume(); AU.node = null; } else AU.ctx.suspend(); } else auStart(); show(); };
   mb.onclick = () => { AU.music = !AU.music; localStorage.setItem('amatMusic', AU.music ? 'on' : 'off'); if (AU.M) AU.M.bus.gain.setTargetAtTime(AU.music ? 1 : 0, AU.ctx.currentTime, 0.5); show(); };
-  show(); }
+  const st = document.getElementById('stagebtn'), showSt = () => st.textContent = 'Music stage: ' + musicStage;
+  st.onclick = () => { musicStage = musicStage % 4 + 1; localStorage.setItem('amatMusicStage', musicStage); showSt(); if (AU.ctx) auMusicStart(false); };
+  showSt(); show(); }
 function setAuto(b) {
   if (!b && glideOn) { glideOn = false; cyc = null; document.getElementById('glidebtn').textContent = 'Glide: off'; }
   autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
