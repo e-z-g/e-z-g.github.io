@@ -39,6 +39,7 @@
 <div id="menu">
   <h4>View</h4>
   <button id="lensbtn" title="Plain: a flat view up to 120 degrees, stretched toward the edges as it widens. Panini: from 60 degrees verticals and lines through the middle stay straight while the sides stop stretching (full at 120). Stereographic: from 60 degrees the view eases into a stereographic lens (full at 120), which keeps shapes near true out to the edges; past 120 the fisheye as before">Lens: plain</button>
+  <button id="phonebtn" title="A lighter display for phones (auto: on a touch screen): walk frames scaled to 1920x960, the drawing at 1.25 times the screen, at most 20 walk frames a second, a lighter motion blur. Changing it reloads the page">Phone display: auto</button>
   <button id="fsbtn" title="The page over the whole screen">Full screen: off</button>
   <button id="mapbtn" title="Map of the node layout; double-click it to enlarge">Map: off</button>
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
@@ -125,7 +126,9 @@ const byNum = Object.fromEntries(Object.keys(NODES).map(n => [num(n), n]));
 const names = Object.keys(NODES).sort((a, b) => num(a) - num(b));   // 104 and 105 are 4 and 5 with the door open
 const what = s => s.to ? `${s.kind} to ${num(s.to)}` : s.frame ? `close-up ${s.frame.slice(0, -4)}` : `${s.kind} (${s.args.join(' ')})`;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+const PHONE_PREF = localStorage.getItem('amatPhone') || 'auto';
+let PHONE = PHONE_PREF === 'on' || (PHONE_PREF === 'auto' && matchMedia('(pointer: coarse)').matches);
+renderer.setPixelRatio(Math.min(devicePixelRatio, PHONE ? 1.25 : 2)); renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
@@ -432,7 +435,7 @@ function walkPlan(id, n, back) {
   // keeps its times (its speed is the point, and its blur hides the beat)
   if (cap && speedMul === 1 && !glideOn) return { idx: null, T: null, oneEach: true, key: 'each' };
   const T = walkTimes(id, n, back); if (!T) return null;
-  const gap = 1000 / (cap ? DFPS : 30) - 2, idx = [0];
+  const gap = 1000 / (cap ? DFPS : PHONE ? 20 : 30) - 2, idx = [0];
   for (let k = 1; k < n - 1; k++) if (T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
   if (idx.length > 1 && T[n - 1] - T[idx[idx.length - 1]] < gap / 2) idx.pop();
   idx.push(n - 1);
@@ -516,9 +519,9 @@ async function seekFrames(blob, n, opts) {
 
 // ---- the walk on a sphere round the eye
 const wmat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false,
-  uniforms: { map: { value: null }, map2: { value: null }, mixv: { value: 0 }, mblur: { value: 0 }, yblur: { value: 0 }, fdir: { value: 1 }, squash: { value: 0.35 }, gain: { value: 1 }, backBlack: { value: 0 } },
+  uniforms: { map: { value: null }, map2: { value: null }, mixv: { value: 0 }, mblur: { value: 0 }, yblur: { value: 0 }, fdir: { value: 1 }, nb: { value: 7 }, squash: { value: 0.35 }, gain: { value: 1 }, backBlack: { value: 0 } },
   vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D map, map2; uniform float squash, gain, backBlack, mixv, mblur, yblur, fdir; varying vec3 vD;
+  fragmentShader: `uniform sampler2D map, map2; uniform float squash, gain, backBlack, mixv, mblur, yblur, fdir, nb; varying vec3 vD;
 // two 180-degree fisheyes side by side (walk_ends.py --dual-fisheye 180 --fill-square --squash 0.35): the left looking
 // along the walk (x right, y down), the right straight back (x the walk's left)
 vec3 eye(sampler2D m, vec3 q, float side) {
@@ -541,12 +544,13 @@ void main(){ vec3 d = normalize(vD), w = vec3(d.x, -d.y, -d.z);       // the wal
     vec3 F = vec3(0.0, 0.0, fdir), t = F - w * dot(w, F); float st = length(t); t = st > 1e-5 ? t / st : vec3(0.0);
     c = vec3(0.0); float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);   // a per-pixel offset: noise, not copies
     for (int i = 0; i < 7; i++) {
-      float u = (float(i) + j) / 7.0 - 0.5, a = mblur * st * u, b = yblur * u;
+      if (float(i) >= nb) break;
+      float u = (float(i) + j) / nb - 0.5, a = mblur * st * u, b = yblur * u;
       vec3 q = normalize(w * cos(a) + t * sin(a));
       q = vec3(q.x * cos(b) + q.z * sin(b), q.y, -q.x * sin(b) + q.z * cos(b));
       c += both(q);
     }
-    c /= 7.0;
+    c /= nb;
   } else c = both(w);   // a zip's motion blur: the frame before   // backBlack: the 360 close-up shows only the half ahead (no join in a wide fisheye)
   // the frames hold sRGB values: made linear, then encoded for wherever this draws (the screen, or the fisheye's cube
   // map, which keeps linear values; drawn raw into it they were encoded twice and came out light)
@@ -567,7 +571,7 @@ function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these 
     p.feed = () => {}; return p;
   }
   p.dec = new VideoDecoder({ output: f => { const i = p.out++; p.lastOut = performance.now();
-      createImageBitmap(f, { imageOrientation: 'flipY' }).then(b => { f.close(); if (p.closed) { b.close(); return; } const t = rg[i % RING]; if (t.image && t.image.close) t.image.close(); t.image = b; t.needsUpdate = true; t.fi = i; t.fp = p; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
+      createImageBitmap(f, PHONE ? { imageOrientation: 'flipY', resizeWidth: 1920, resizeHeight: 960, resizeQuality: 'medium' } : { imageOrientation: 'flipY' }).then(b => { f.close(); if (p.closed) { b.close(); return; } const t = rg[i % RING]; if (t.image && t.image.close) t.image.close(); t.image = b; t.needsUpdate = true; t.fi = i; t.fp = p; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
     error: e => { p.err = e; } });
   p.dec.configure(src.config);
   p.feed = upto => {
@@ -1628,6 +1632,9 @@ async function playMovie(s) {
   fov = f0; ov.style.opacity = 0; await new Promise(r => setTimeout(r, 400)); ov.remove(); movieOn = null;
   busy = false;
 }
+wmat.uniforms.nb.value = PHONE ? 3 : 7;
+{ const pb = document.getElementById('phonebtn'), show = () => pb.textContent = 'Phone display: ' + PHONE_PREF + (PHONE_PREF === 'auto' ? (PHONE ? ' (on)' : ' (off)') : '');
+  pb.onclick = () => { localStorage.setItem('amatPhone', { auto: 'on', on: 'off', off: 'auto' }[PHONE_PREF]); location.reload(); }; show(); }
 function setAuto(b) {
   if (!b && glideOn) { glideOn = false; cyc = null; document.getElementById('glidebtn').textContent = 'Glide: off'; }
   autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
