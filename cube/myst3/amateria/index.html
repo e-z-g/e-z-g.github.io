@@ -560,6 +560,10 @@ void main(){ vec3 d = normalize(vD), w = vec3(d.x, -d.y, -d.z);       // the wal
   #include <colorspace_fragment>
 }` });
 const wsphere = new THREE.Mesh(new THREE.SphereGeometry(10, 128, 64), wmat); wsphere.visible = false; wsphere.renderOrder = 5; scene.add(wsphere);
+// a reused texture given a frame of another size is let go first, so three.js allocates it again: its storage is fixed
+// at the first frame's size (the 73-frame walks are 1920x960, the 39-frame ones 2560x1280; without this a 1920x960
+// frame filled part of a 2560x1280 texture and the rest showed an older frame, the view cut in two; 7 December 2026)
+const setImg = (t, b) => { if (t.image && (t.iw !== b.width || t.ih !== b.height)) t.dispose(); if (t.image && t.image.close) t.image.close(); t.image = b; t.iw = b.width; t.ih = b.height; t.needsUpdate = true; };
 const newTex = () => { const t = new THREE.Texture(); t.flipY = false; t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; return t; };
 const ring = Array.from({ length: RING }, newTex), allTex = [];
 // a walk's frames in play order: decoded up to RING - 1 ahead of the one on show into a ring of textures (WebCodecs), or all
@@ -569,11 +573,11 @@ function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these 
   let order = [...Array(n).keys()]; if (back) order.reverse(); if (idx) { order = idx.map(k => order[k]); n = order.length; }
   const p = { ring: rg, n, got: [], fed: 0, out: 0, err: null, flushed: false, dec: null, lastOut: performance.now(), close() {} };
   if (src.blob) {                                        // the old way: every frame first
-    p.ready = seekFrames(src.blob, n, { imageOrientation: 'flipY' }).then(bms => { order.forEach((k, i) => { const t = allTex[i] || (allTex[i] = newTex()); if (t.image && t.image.close) t.image.close(); t.image = bms[k]; t.needsUpdate = true; p.got[i] = t; }); }, e => { p.err = e; });
+    p.ready = seekFrames(src.blob, n, { imageOrientation: 'flipY' }).then(bms => { order.forEach((k, i) => { const t = allTex[i] || (allTex[i] = newTex()); setImg(t, bms[k]); p.got[i] = t; }); }, e => { p.err = e; });
     p.feed = () => {}; return p;
   }
   p.dec = new VideoDecoder({ output: f => { const i = p.out++; p.lastOut = performance.now();
-      createImageBitmap(f, PHONE ? { imageOrientation: 'flipY', resizeWidth: 1920, resizeHeight: 960, resizeQuality: 'medium' } : { imageOrientation: 'flipY' }).then(b => { f.close(); if (p.closed) { b.close(); return; } const t = rg[i % RING]; if (t.image && t.image.close) t.image.close(); t.image = b; t.needsUpdate = true; t.fi = i; t.fp = p; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
+      createImageBitmap(f, PHONE ? { imageOrientation: 'flipY', resizeWidth: 1920, resizeHeight: 960, resizeQuality: 'medium' } : { imageOrientation: 'flipY' }).then(b => { f.close(); if (p.closed) { b.close(); return; } const t = rg[i % RING]; setImg(t, b); t.fi = i; t.fp = p; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
     error: e => { p.err = e; } });
   p.dec.configure(src.config);
   p.feed = upto => {
