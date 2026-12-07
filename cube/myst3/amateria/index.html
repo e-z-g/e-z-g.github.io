@@ -1111,8 +1111,9 @@ function drawMap() {
     for (const s of spots) {
       if (!s.to) continue; const b = posOf(String(num(s.to))); if (!b) continue;
       const [x1, y1] = toMap(a, w, h), [x2, y2] = toMap(b, w, h);
-      const rd = !s.kind.startsWith('zip') && walkFor(n, s.to);   // a rendered walk: green and thicker
-      c.strokeStyle = s.kind.startsWith('zip') ? 'rgba(64,192,255,.55)' : rd ? 'rgba(80,235,120,.95)' : 'rgba(200,200,200,.3)';
+      const rd = !s.kind.startsWith('zip') && walkFor(n, s.to);   // a rendered walk: green and thicker; gold with its 73-frame version too (7 December 2026)
+      const both = rd && CMP && CMP.walks[rd[0].endsWith(CMP.suffix) ? rd[0].slice(0, -CMP.suffix.length) : rd[0]];
+      c.strokeStyle = s.kind.startsWith('zip') ? 'rgba(64,192,255,.55)' : both ? 'rgba(255,196,40,.95)' : rd ? 'rgba(80,235,120,.95)' : 'rgba(200,200,200,.3)';
       c.setLineDash(s.kind.startsWith('zip') ? [4, 3] : []); c.lineWidth = rd ? 2.5 : 1;
       c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
     }
@@ -1148,6 +1149,7 @@ function drawMap() {
     c.beginPath(); c.arc(x, y, 7, 0, 7); c.stroke();
   }
   c.fillStyle = 'rgba(80,235,120,.95)'; c.font = '11px system-ui, sans-serif'; c.fillText(`━ ${WALKVIDS.length} of 156 walks rendered`, 6, 12);
+  if (CMP) { c.fillStyle = 'rgba(255,196,40,.95)'; c.fillText(`━ ${Object.keys(CMP.walks).length} with the 73-frame version too (glide)`, 6, 26); }
   // the legend and the node under the pointer
   c.fillStyle = 'rgba(230,230,230,.9)'; c.font = '11px system-ui, sans-serif';
   const hv = mapHover || cur;
