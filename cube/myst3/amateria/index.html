@@ -1112,7 +1112,7 @@ function drawMap() {
       if (!s.to) continue; const b = posOf(String(num(s.to))); if (!b) continue;
       const [x1, y1] = toMap(a, w, h), [x2, y2] = toMap(b, w, h);
       const rd = !s.kind.startsWith('zip') && walkFor(n, s.to);   // a rendered walk: green and thicker; gold with its 73-frame version too (7 December 2026)
-      const both = rd && CMP && CMP.walks[rd[0].endsWith(CMP.suffix) ? rd[0].slice(0, -CMP.suffix.length) : rd[0]];
+      const both = rd && CMP && CMP.walks[rd[0].replace(/_73p?$/, '')];
       c.strokeStyle = s.kind.startsWith('zip') ? 'rgba(64,192,255,.55)' : both ? 'rgba(255,196,40,.95)' : rd ? 'rgba(80,235,120,.95)' : 'rgba(200,200,200,.3)';
       c.setLineDash(s.kind.startsWith('zip') ? [4, 3] : []); c.lineWidth = rd ? 2.5 : 1;
       c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
@@ -1747,14 +1747,20 @@ let CMP = null, cmpOn = false; const cmpBtn = document.getElementById('cmpbtn');
 const showCmp = () => { if (CMP) cmpBtn.textContent = `${CMP.name}: ${cmpOn || glideOn ? CMP.b : CMP.a}${glideOn && !cmpOn ? ' (glide)' : ''} (${Object.keys(CMP.walks).length} walks)`; };
 fetch(MEDIA + 'walks/compare.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => {
   if (!j || !j.walks || !Object.keys(j.walks).length) return;
-  CMP = j; for (const [id, e] of Object.entries(j.walks)) WJ[id + j.suffix] = { ...WJ[id], ...e };
+  CMP = j; for (const [id, e] of Object.entries(j.walks)) { WJ[id + j.suffix] = { ...WJ[id], ...e }; if (e.pl) WJ[id + j.suffix + 'p'] = { ...WJ[id], ...e, length: e.pl }; }
   cmpBtn.style.display = ''; if (glideOn) useVersions(); else showCmp();
 }).catch(() => {});
 // Glide plays the 73-frame walks (the maintainer, 7 December 2026: "these lower resolution smooth ones for the glide,
 // where there will be constant motion anyway"); walking node to node keeps the 39-frame ones unless Compare is on
+// On a phone, glide takes each walk's lighter copy (`_73p`: the same 1920x960 frames encoded at CRF 28, about 3.4 MB
+// against 12; the maintainer, 8 December 2026: glide stopped at the nodes on the phone, where the full copies asked
+// about 5.6 MB a second and the node picture showed while the next walk loaded)
 function useVersions() {
-  if (!CMP) return; const b = cmpOn || glideOn;
-  for (const v of WALKVIDS) { const base = v[0].endsWith(CMP.suffix) ? v[0].slice(0, -CMP.suffix.length) : v[0]; if (CMP.walks[base]) v[0] = b ? base + CMP.suffix : base; }
+  if (!CMP) return; const b = cmpOn || glideOn, lite = glideOn && PHONE;
+  for (const v of WALKVIDS) {
+    const base = v[0].endsWith(CMP.suffix + 'p') ? v[0].slice(0, -CMP.suffix.length - 1) : v[0].endsWith(CMP.suffix) ? v[0].slice(0, -CMP.suffix.length) : v[0];
+    const e = CMP.walks[base]; if (e) v[0] = b ? base + CMP.suffix + (lite && e.pl ? 'p' : '') : base;
+  }
   showCmp(); if (here) prioritise(here);
 }
 function setCmp(b) { cmpOn = b; useVersions(); }
