@@ -1676,9 +1676,9 @@ async function moviePlayKey(key, at) {                   // a movie that opens a
 // its own sound, then the node it leads to with no fade. Each movie stores the way its first frame looks and its last
 // (metadata v1, v2: Myst3Engine::getMovieLookAt, the view the game turns to before it, lookAtMovieStart, and leaves
 // after it); the game draws them 80 degrees across (the first frame against the node's faces at v1, 80 degrees: 1.6 to 6.6
-// levels for most; movie_views.py). The view turns to v1, the panel goes there; a movie whose ends differ (the lifts
-// and rides) moves the panel and the view together from v1 to v2 as it plays, the destination's faces rising round it;
-// then the destination node at v2. Movies with no stored view are played flat over the page as before.
+// levels for most; movie_views.py). The panel goes to v1 and the view is left where the viewer has it (the maintainer:
+// no forced turn); a movie whose ends differ (the lifts and rides) moves the panel from v1 to v2 as it plays, the
+// destination's faces rising round it; then the destination node, the view still the viewer's. Movies with no stored view are played flat over the page as before.
 const panelMov = makePanel(23);
 function movPanel(h, p) {
   const q = quatOf(h, p), t = Math.tan(80 * Math.PI / 360), pos = panelMov.geometry.attributes.position;
@@ -1693,9 +1693,8 @@ async function playMovie(s) {
   const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.playsInline = true; v.preload = 'auto'; v.muted = !(AU.on && AU.ctx);
   v.src = MEDIA + 'movies/' + key + '.mp4';
   busyEl.style.display = 'block'; busyEl.textContent = 'loading the movie…';
-  const turned = turnQuick(d.v1[1], d.v1[0], 450);
   await new Promise(res => { v.oncanplaythrough = res; v.onerror = res; setTimeout(res, 20000); });
-  busyEl.style.display = 'none'; await turned;
+  busyEl.style.display = 'none';
   if (v.error) { busy = false; if (dest) go(dest); return; }
   const [p1, h1] = d.v1, [p2, h2] = d.v2, dh = ((h2 - h1) % 360 + 540) % 360 - 180, moves = Math.abs(dh) > 0.5 || Math.abs(p2 - p1) > 0.5;
   const tex = new THREE.VideoTexture(v); tex.flipY = false; tex.colorSpace = THREE.NoColorSpace; tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
@@ -1710,13 +1709,12 @@ async function playMovie(s) {
     const step = () => {
       if (v.ended || v.error || !movieOn) return res();
       const f = Math.min(1, v.currentTime / (v.duration || d.dur));
-      if (moves) { const h = h1 + dh * f, p = p1 + (p2 - p1) * f; movPanel(h, p); yaw = h; pitch = p; }
+      if (moves) movPanel(h1 + dh * f, p1 + (p2 - p1) * f);
       if (rise) rise.children.forEach(m => { m.material.opacity = f; });
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step); v.onended = res; setTimeout(res, (d.dur + 5) * 1000);
   });
-  yaw = h2; pitch = p2;
   if (MOVSET[key] !== undefined) { V[MOVSET[key]] = 1; if (!dest) { const n = here; here = null; await go(n, false, false); } }   // the door open: the node's open faces
   if (dest) await go(dest, true, false);
   panelMov.visible = false; u.map.value = new THREE.Texture(); tex.dispose(); v.pause(); v.removeAttribute('src'); v.load();
