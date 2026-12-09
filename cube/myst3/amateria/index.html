@@ -994,12 +994,13 @@ el.addEventListener('pointerdown', e => { el.setPointerCapture(e.pointerId); ptr
   if (ptr.size === 2) { const [a, b] = [...ptr.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), fov }; } });
 el.addEventListener('pointermove', e => {
   if (ptr.has(e.pointerId)) ptr.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinch && ptr.size === 2 && VW.mode !== 'nodes') { const [a, b] = [...ptr.values()], dd = Math.hypot(a[0] - b[0], a[1] - b[1]); VW.zoomF *= (pinch.dl || pinch.d) / dd; pinch.dl = dd; down && (down.moved = true); return; }   // the cloud views: a pinch moves
   if (pinch && ptr.size === 2) { const [a, b] = [...ptr.values()]; fov = Math.min(fovMax(), Math.max(FOV_MIN, pinch.fov * pinch.d / Math.hypot(a[0] - b[0], a[1] - b[1]))); down && (down.moved = true); return; }
   if (down && ptr.size === 1) {
     const dx = e.clientX - down.x, dy = e.clientY - down.y;
     if (Math.hypot(dx, dy) > 6) down.moved = true;
     if (down.moved && !closing && !inClose) { const k = Math.min(fov, 180) / innerHeight; yaw = down.yaw - dx * k; pitch = Math.max(-89, Math.min(89, down.pitch + dy * k)); }
-  } else if (here) {
+  } else if (here && VW.mode === 'nodes') {
     const s = spotAt(here, rayAt(e.clientX, e.clientY)), tip = document.getElementById('tip');
     el.style.cursor = s ? 'pointer' : 'grab';
     tip.style.display = s ? 'block' : 'none';
@@ -1008,7 +1009,8 @@ el.addEventListener('pointermove', e => {
 });
 const up = e => {
   ptr.delete(e.pointerId); if (ptr.size < 2) pinch = null;
-  if (down && !down.moved && ptr.size === 0 && inClose) cuLeave();
+  if (down && !down.moved && ptr.size === 0 && VW.mode !== 'nodes') vwTap(e.clientX, e.clientY);   // the cloud views: a tap centres on the point under it
+  else if (down && !down.moved && ptr.size === 0 && inClose) cuLeave();
   else if (down && !down.moved && ptr.size === 0 && here && !busy && !inClose) {
     const s = spotAt(here, rayAt(e.clientX, e.clientY));
     if (s && s.to) move(s); else if (s && s.frame) closeup(s); else if (s && s.kind === 'movie' && DOORS[s.args[1]]) openDoor(s); else if (s && s.kind === 'movie') playMovie(s);
@@ -1016,7 +1018,8 @@ const up = e => {
   if (ptr.size === 0) down = null;
 };
 el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
-el.addEventListener('wheel', e => { if (closing || inClose) return; fov = Math.min(fovMax(), Math.max(FOV_MIN, fov * Math.exp(e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
+el.addEventListener('wheel', e => { if (VW.mode !== 'nodes') { VW.zoom += e.deltaY; e.preventDefault(); return; }   // the cloud views: the wheel moves
+  if (closing || inClose) return; fov = Math.min(fovMax(), Math.max(FOV_MIN, fov * Math.exp(e.deltaY * 0.001))); e.preventDefault(); }, { passive: false });
 
 // the map: every node the layout places, seen from above with heading 0 up (the game's headings run clockwise),
 // the game's moves between them, the eye's node and the way it looks; proposed places (not built) as rings,
@@ -1748,7 +1751,7 @@ wmat.uniforms.nb.value = PHONE ? 3 : 7;
 { const pb = document.getElementById('phonebtn'), show = () => pb.textContent = 'Phone display: ' + PHONE_PREF + (PHONE_PREF === 'auto' ? (PHONE ? ' (on)' : ' (off)') : '');
   pb.onclick = () => { localStorage.setItem('amatPhone', { auto: 'on', on: 'off', off: 'auto' }[PHONE_PREF]); location.reload(); }; show(); }
 const ROOMS6 = ['MACA', 'MAIS', 'MALL', 'MASS', 'MAWW', 'MATO'];
-const VW = { mode: 'nodes', data: null, scene: new THREE.Scene(), cam: new THREE.PerspectiveCamera(70, 1, 0.02, 5000), pts: null, spl: null, pos: null, R: null, move: 0, last: 0 };
+const VW = { orbit: false, ctr: null, dist: 0, speed: 1, pad: { f: 0, s: 0, u: 0 }, zoom: 0, zoomF: 1, glideTo: null, mode: 'nodes', data: null, scene: new THREE.Scene(), cam: new THREE.PerspectiveCamera(70, 1, 0.02, 5000), pts: null, spl: null, pos: null, R: null, move: 0, last: 0 };
 fetch(MEDIA + 'views/views.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => { VW.data = j; }).catch(() => {});
 const vwId = n => n && String((ROOMS6.indexOf(n.slice(0, 4)) + 1) * 1000 + +n.slice(5));
 const vwWorld = (R, d) => new THREE.Vector3(R[0][0] * d.x + R[1][0] * d.y + R[2][0] * d.z, R[0][1] * d.x + R[1][1] * d.y + R[2][1] * d.z, R[0][2] * d.x + R[1][2] * d.y + R[2][2] * d.z);
@@ -1768,7 +1771,7 @@ async function vwLoad(mode) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buf, 0, n * 3), 3));
     g.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(buf, n * 12, n * 3), 3, true));
-    VW.pts = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.023 * VW.data.unit, vertexColors: true }));
+    VW.pts = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.023 * VW.data.unit, vertexColors: true })); VW.pick = g.attributes.position.array;
     busyEl.style.display = 'none';
   }
   if (mode === 'splat' && !VW.spl) {
@@ -1779,6 +1782,7 @@ async function vwLoad(mode) {
     const R = VW.data.splat.R, t = VW.data.splat.t, k = VW.data.splat.scale;   // the splat's frame to the cloud's
     m.matrixAutoUpdate = false; m.matrix.set(k * R[0][0], k * R[0][1], k * R[0][2], t[0], k * R[1][0], k * R[1][1], k * R[1][2], t[1], k * R[2][0], k * R[2][1], k * R[2][2], t[2], 0, 0, 0, 1);
     VW.spl = m; busyEl.style.display = 'none';
+    if (!VW.pick) fetch(MEDIA + 'views/points.bin').then(r => r.arrayBuffer()).then(buf => { if (!VW.pick) VW.pick = new Float32Array(buf, 0, VW.data.points * 3); }).catch(() => {});   // for a tap's point
   }
   if (VW.pts) VW.pts.visible = mode === 'points'; if (VW.spl) VW.spl.visible = mode === 'splat';
   if (VW.pts && !VW.pts.parent) VW.scene.add(VW.pts); if (VW.spl && !VW.spl.parent) VW.scene.add(VW.spl);
@@ -1794,34 +1798,91 @@ async function setView(mode) {
     if (VW.mode === 'nodes') {
       if (!VW.data) { status('the views are still loading', 2000); return; }
       const pl = vwPlace(); if (!pl) { status('this node has no place in the point cloud', 3000); return; }
-      VW.pos = pl.pos; VW.R = pl.R;
+      VW.pos = pl.pos; VW.R = pl.R; vwSetOrbit(false);   // a fresh start at the node: flying
     }
-    await vwLoad(mode); VW.mode = mode; document.getElementById('vwnav').style.display = 'flex';
+    await vwLoad(mode); VW.mode = mode; document.getElementById('vwnav').style.display = 'grid';
   }
   document.getElementById('viewbtn').textContent = 'View: ' + VW.mode;
 }
-function vwDraw() {                                      // the cloud or splat from VW.pos, looking the page's way
-  const now = performance.now(), dt = VW.last ? Math.min(0.1, (now - VW.last) / 1000) : 0; VW.last = now;
-  look(); camera.updateMatrixWorld(); const dn = new THREE.Vector3(); camera.getWorldDirection(dn);   // the way the page looks, in the node cube's own frame
+// exploring the cloud or splat in 3D (the maintainer, 9 December 2026): drag to look; Fly moves the eye (the wheel or
+// a pinch ahead and back, the pad's buttons held ahead, back, sideways, up and down, at the speed chosen); Orbit turns
+// the eye round a centre, the wheel or a pinch nearer and farther, the pad moving the centre; a tap on the cloud makes
+// the point under it the centre (it glides to the middle of the view); Overview goes above the age looking down
+function vwDir() {                                       // the way the page looks, in the cloud's frame
+  look(); camera.updateMatrixWorld(); const dn = new THREE.Vector3(); camera.getWorldDirection(dn);
   const cb = cubeNow(); if (cb) { cb.updateMatrixWorld(); dn.applyMatrix3(new THREE.Matrix3().setFromMatrix4(cb.matrixWorld).invert()); }
-  const d = vwWorld(VW.R, dn).normalize();
-  if (VW.move) VW.pos.addScaledVector(d, VW.move * VW.data.unit * dt);
-  VW.cam.aspect = innerWidth / innerHeight; VW.cam.fov = Math.min(fov, 110); VW.cam.near = VW.mode === 'points' ? 0.15 * VW.data.unit : 0.02; VW.cam.updateProjectionMatrix();   // points right at the eye only blot the view (as the cloud viewer)
-  VW.cam.position.copy(VW.pos); VW.cam.up.copy(vwWorld(VW.R, new THREE.Vector3(0, 1, 0)));
+  return vwWorld(VW.R, dn).normalize();
+}
+function vwFace(w) {                                     // look along w (the cloud's frame): the page's yaw and pitch for it
+  const R = VW.R, l = new THREE.Vector3(R[0][0] * w.x + R[0][1] * w.y + R[0][2] * w.z, R[1][0] * w.x + R[1][1] * w.y + R[1][2] * w.z, R[2][0] * w.x + R[2][1] * w.y + R[2][2] * w.z);
+  const cb = cubeNow(); if (cb) { cb.updateMatrixWorld(); l.applyMatrix3(new THREE.Matrix3().setFromMatrix4(cb.matrixWorld)); }
+  l.normalize(); yaw = Math.atan2(-l.x, l.z) * 180 / Math.PI; pitch = Math.max(-89, Math.min(89, Math.asin(l.y) * 180 / Math.PI));
+}
+function vwPick(x, y) {                                  // the cloud's point nearest the ray through (x, y), among those near it
+  const P = VW.pick; if (!P) return null;
+  const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(x / innerWidth * 2 - 1, -(y / innerHeight) * 2 + 1), VW.cam);
+  const o = ray.ray.origin, d = ray.ray.direction, tol = Math.tan(1.2 * Math.PI / 180);   // within 1.2 degrees of the ray
+  let best = -1, bt = Infinity;
+  for (let i = 0; i < P.length; i += 3) {
+    const vx = P[i] - o.x, vy = P[i + 1] - o.y, vz = P[i + 2] - o.z, t = vx * d.x + vy * d.y + vz * d.z;
+    if (t <= 0.3 * VW.data.unit || t >= bt) continue;
+    const ex = vx - t * d.x, ey = vy - t * d.y, ez = vz - t * d.z;
+    if (ex * ex + ey * ey + ez * ez < (t * tol) ** 2) { bt = t; best = i; }
+  }
+  return best < 0 ? null : new THREE.Vector3(P[best], P[best + 1], P[best + 2]);
+}
+function vwTap(x, y) {
+  const q = vwPick(x, y); if (!q) { status(VW.pick ? 'no point there' : 'the points are still loading', 1500); return; }
+  if (!VW.orbit) vwSetOrbit(true, q); else { VW.dist = VW.pos.distanceTo(q); VW.ctr = q; }
+  VW.glideTo = { from: vwDir(), to: q.clone().sub(VW.pos).normalize(), t0: performance.now() };
+}
+function vwSetOrbit(on, c) {
+  VW.orbit = on;
+  if (on) { const d = vwDir(); VW.ctr = c || VW.pos.clone().addScaledVector(d, 4 * VW.data.unit); VW.dist = VW.pos.distanceTo(VW.ctr); }
+  const b = document.getElementById('vwmode'); if (b) b.textContent = on ? 'Orbit' : 'Fly';
+}
+function vwOverview() {                                  // above the age's middle, looking down on it at 50 degrees
+  const C = Object.values(VW.data.nodes).map(e => new THREE.Vector3().fromArray(e.c)), m = C.reduce((a, c) => a.add(c), new THREE.Vector3()).divideScalar(C.length);
+  const r = Math.max(...C.map(c => c.distanceTo(m))), U = vwWorld(VW.R, new THREE.Vector3(0, 1, 0)).normalize();
+  const flat = vwDir().projectOnPlane(U).normalize(), d = flat.multiplyScalar(Math.cos(50 * Math.PI / 180)).addScaledVector(U, -Math.sin(50 * Math.PI / 180)).normalize();
+  vwFace(d); VW.glideTo = null; vwSetOrbit(true, m); VW.dist = r * 1.5;
+}
+function vwDraw() {                                      // the cloud or splat from VW.pos, looking the page's way
+  const now = performance.now(), dt = VW.last ? Math.min(0.5, (now - VW.last) / 1000) : 0; VW.last = now; const u = VW.data.unit;
+  if (VW.glideTo) {                                      // a tapped point coming to the middle of the view
+    const g = VW.glideTo, t = Math.min(1, (now - g.t0) / 450), e = t * t * (3 - 2 * t);
+    vwFace(g.from.clone().lerp(g.to, e).normalize()); if (t >= 1) VW.glideTo = null;
+  }
+  const d = vwDir(), U = vwWorld(VW.R, new THREE.Vector3(0, 1, 0)).normalize(), Rt = new THREE.Vector3().crossVectors(d, U).normalize();
+  const f = Math.exp(VW.zoom * 0.0015) * VW.zoomF; VW.zoom = 0; VW.zoomF = 1;      // the wheel and pinch
+  const step = new THREE.Vector3().addScaledVector(d, VW.pad.f).addScaledVector(Rt, VW.pad.s).addScaledVector(U, VW.pad.u).multiplyScalar(1.5 * u * VW.speed * dt);
+  if (VW.move) step.addScaledVector(d, VW.move * u * VW.speed * dt);
+  if (VW.orbit) {
+    if (f !== 1) VW.dist = Math.max(0.3 * u, VW.dist * f);
+    VW.ctr.add(step); if (!VW.glideTo) VW.pos.copy(VW.ctr).addScaledVector(d, -VW.dist);
+  } else {
+    if (f !== 1) VW.pos.addScaledVector(d, -Math.log(f) * 4 * u * VW.speed);
+    VW.pos.add(step);
+  }
+  VW.cam.aspect = innerWidth / innerHeight; VW.cam.fov = Math.min(fov, 110); VW.cam.near = VW.mode === 'points' ? 0.15 * VW.data.unit : 0.02; VW.cam.far = 5000; VW.cam.updateProjectionMatrix();   // points right at the eye only blot the view
+  VW.cam.position.copy(VW.pos); VW.cam.up.copy(U);
   VW.cam.lookAt(VW.pos.clone().add(d)); if (roll) VW.cam.rotateZ(-roll * Math.PI / 180);
   renderer.render(VW.scene, VW.cam); return true;
 }
 { const vb = document.getElementById('viewbtn');
   vb.onclick = () => setView({ nodes: 'points', points: 'splat', splat: 'nodes' }[VW.mode]);
   const nav = document.createElement('div'); nav.id = 'vwnav';
-  nav.style.cssText = 'position:fixed;right:12px;bottom:12px;display:none;flex-direction:column;gap:8px;z-index:4';
-  for (const [t, v] of [['▲', 1], ['▼', -1]]) {
-    const b = document.createElement('button'); b.textContent = t; b.title = v > 0 ? 'Hold to move ahead' : 'Hold to move back';
-    b.style.cssText = 'width:56px;height:56px;font-size:24px;border-radius:28px;border:0;background:rgba(0,0,0,.55);color:#eee;touch-action:none';
-    const on = e => { e.preventDefault(); VW.move = v; }, off = () => { VW.move = 0; };
-    b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off);
-    nav.appendChild(b);
-  }
+  nav.style.cssText = 'position:fixed;right:12px;bottom:12px;display:none;grid-template-columns:repeat(3,56px);gap:8px;z-index:4';
+  const bs = 'height:56px;font-size:15px;border-radius:12px;border:0;background:rgba(0,0,0,.55);color:#eee;touch-action:none;padding:0';
+  const hold = (t, title, k, v) => { const b = document.createElement('button'); b.textContent = t; b.title = title; b.style.cssText = bs + ';font-size:22px';
+    const on = e => { e.preventDefault(); VW.pad[k] = v; }, off = () => { VW.pad[k] = 0; };
+    b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off); return b; };
+  const press = (t, title, fn, id) => { const b = document.createElement('button'); b.textContent = t; b.title = title; b.style.cssText = bs; if (id) b.id = id; b.onclick = fn; return b; };
+  const speeds = [1, 4, 16];
+  [hold('⤒', 'Hold to rise', 'u', 1), hold('▲', 'Hold to move ahead', 'f', 1), press('Fly', 'Fly: the eye moves itself. Orbit: the eye turns round a centre (a tap on the cloud sets it)', () => vwSetOrbit(!VW.orbit), 'vwmode'),
+   hold('◀', 'Hold to move left', 's', -1), hold('▼', 'Hold to move back', 'f', -1), hold('▶', 'Hold to move right', 's', 1),
+   hold('⤓', 'Hold to sink', 'u', -1), press('Above', 'Above the whole age, looking down on it (orbiting its middle)', () => vwOverview()),
+   press('×1', 'How fast the buttons, wheel and pinch move: 1, 4 or 16 times', e => { VW.speed = speeds[(speeds.indexOf(VW.speed) + 1) % 3]; e.target.textContent = '×' + VW.speed; })].forEach(b => nav.appendChild(b));
   document.body.appendChild(nav); }
 function setAuto(b) {
   if (!b && glideOn) { glideOn = false; cyc = null; document.getElementById('glidebtn').textContent = 'Glide: off'; }
@@ -1869,7 +1930,7 @@ function useVersions() {
 }
 function setCmp(b) { cmpOn = b; useVersions(); }
 cmpBtn.onclick = () => { if (CMP) setCmp(!cmpOn); };
-window.nodeWalk = { get panelShown() { return panelMov.visible; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: () => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && holds(x.cond)); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; },
+window.nodeWalk = { get panelShown() { return panelMov.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: () => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && holds(x.cond)); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
