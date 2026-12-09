@@ -38,28 +38,28 @@
 <button id="menubtn" title="Settings">&#8943;</button>
 <div id="menu">
   <h4>View</h4>
-  <button id="lensbtn" title="Plain: a flat view up to 120 degrees, stretched toward the edges as it widens. Panini: from 60 degrees verticals and lines through the middle stay straight while the sides stop stretching (full at 120). Stereographic: from 60 degrees the view eases into a stereographic lens (full at 120), which keeps shapes near true out to the edges; past 120 the fisheye as before">Lens: plain</button>
-  <button id="phonebtn" title="A lighter display for phones (auto: on a touch screen): walk frames scaled to 1920x960, the drawing at 1.25 times the screen, at most 20 walk frames a second, a lighter motion blur. Changing it reloads the page">Phone display: auto</button>
   <button id="viewbtn" title="The age drawn from: the game's nodes and the walks; the dense point cloud; or a light Gaussian splat. Your place and the way you look are kept; back to nodes goes to the nearest one">View: nodes</button>
+  <button id="lensbtn" title="Plain: a flat view up to 120 degrees, stretched toward the edges as it widens. Panini: from 60 degrees verticals and lines through the middle stay straight while the sides stop stretching (full at 120). Stereographic: from 60 degrees the view eases into a stereographic lens (full at 120), which keeps shapes near true out to the edges; past 120 the fisheye as before">Lens: plain</button>
   <button id="fsbtn" title="The page over the whole screen">Full screen: off</button>
   <button id="mapbtn" title="Map of the node layout; double-click it to enlarge">Map: off</button>
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
-  <h4>Play</h4>
+  <h4>Walking</h4>
+  <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
   <button id="glidebtn" title="Glide round the longest loop of rendered walks through here, without stopping, the view turning smoothly ahead of each turn">Glide: off</button>
-  <button id="lookbtn" title="During auto-walk: Turned, the view turned to each next walk as it goes; Free, the view left where you drag it">Auto-walk view: turned</button>
-  <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
+  <button id="lookbtn" title="Guided: auto-walk turns the view to each next walk, and a movie turns it to where it plays and follows a ride. Free: the view stays where you drag it, a movie playing where it lies in the room">Camera: free</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
+  <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
+  <h4>Sound</h4>
   <button id="ausndbtn" title="The game's own sounds: each place's ambience, and the age's music">Sound: on</button>
-  <button id="musbtn" title="The age's music (with Sound on)">Music: on</button>
-  <button id="stagebtn" title="Which of the music's four stages plays: in the game it moves on as the age's puzzles are solved (1 the theme, 2 metal and squeals, 3 seagulls and a bell tree, 4 the last)">Music stage: 1</button>
-  <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
+  <button id="musbtn" title="The age's music (with Sound on), off or one of its four stages: in the game it moves on as the age's puzzles are solved (1 the theme, 2 metal and squeals, 3 seagulls and a bell tree, 4 the last)">Music: stage 1</button>
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
   <h4>Checking</h4>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
-  <button style="display:none" id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
   <button id="fpsbtn" title="Full: drawn as fast as the screen goes, every walk timed to one walking speed. 20, 16, 24: drawn that often, every walk frame once a draw at the walk's own speed">Frame rate: full</button>
+  <button id="phonebtn" title="A lighter display for phones (auto: on a touch screen): walk frames scaled to 1920x960, the drawing at 1.25 times the screen, at most 20 walk frames a second, a lighter motion blur. Changing it reloads the page">Phone display: auto</button>
+  <button style="display:none" id="laybtn" title="The map's layout: the proposed places where there are any, or the model's">Layout: proposed</button>
   <div class="info" id="fovtxt"></div>
   <div class="info" id="load">loading…</div>
   <div class="info" id="moves"></div>
@@ -1180,7 +1180,7 @@ let autoOn = false, autoTimer = 0, autoMoving = false; const seen = new Set();
 // (the maintainer, 30 November 2026: free look during auto-walk as an option; start with the walk nearest the way
 // faced) freeLook: the view left to the hand, no turn on the spot or swing; startYaw: the view's heading when auto-walk
 // was turned on, its first step the rendered walk out of here whose hotspot is nearest it
-let freeLook = localStorage.getItem('amatAutoLook') === 'free', startYaw = null;
+let freeLook = localStorage.getItem('amatAutoLook') !== 'turned', startYaw = null;   // free unless chosen (the maintainer, 9 December: movies not to lock the view)
 const off = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180);
 const movesOut = n => (NODES[n] || []).filter(s => s.to && NODES[s.to] && (holds(s.cond) || TRANS[n + '>' + s.to]) && !s.kind.startsWith('zip') && walkFor(n, s.to));   // rendered walks only
 function autoNext(from, S) {                             // the step from node from by the rule, S the nodes stood at
@@ -1603,12 +1603,14 @@ addEventListener('pointerdown', auStart, true); addEventListener('keydown', auSt
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick); }
-{ const sb = document.getElementById('ausndbtn'), mb = document.getElementById('musbtn'), show = () => { sb.textContent = 'Sound: ' + (AU.on ? 'on' : 'off'); mb.textContent = 'Music: ' + (AU.music ? 'on' : 'off'); };
+{ const sb = document.getElementById('ausndbtn'), mb = document.getElementById('musbtn'), show = () => { sb.textContent = 'Sound: ' + (AU.on ? 'on' : 'off'); mb.textContent = 'Music: ' + (AU.music ? 'stage ' + musicStage : 'off'); };
   sb.onclick = () => { AU.on = !AU.on; localStorage.setItem('amatSound', AU.on ? 'on' : 'off'); if (AU.ctx) { if (AU.on) { AU.ctx.resume(); AU.node = null; } else AU.ctx.suspend(); } else auStart(); show(); };
-  mb.onclick = () => { AU.music = !AU.music; localStorage.setItem('amatMusic', AU.music ? 'on' : 'off'); if (AU.M) AU.M.bus.gain.setTargetAtTime(AU.music ? 1 : 0, AU.ctx.currentTime, 0.5); show(); };
-  const st = document.getElementById('stagebtn'), showSt = () => st.textContent = 'Music stage: ' + musicStage;
-  st.onclick = () => { musicStage = musicStage % 4 + 1; localStorage.setItem('amatMusicStage', musicStage); showSt(); if (AU.ctx) auMusicStart(false); };
-  showSt(); show(); }
+  mb.onclick = () => {                                  // off, stage 1, 2, 3, 4, off
+    if (!AU.music) { AU.music = true; musicStage = 1; } else if (musicStage < 4) musicStage++; else AU.music = false;
+    localStorage.setItem('amatMusic', AU.music ? 'on' : 'off'); localStorage.setItem('amatMusicStage', musicStage);
+    if (AU.M) AU.M.bus.gain.setTargetAtTime(AU.music ? 1 : 0, AU.ctx.currentTime, 0.5);
+    if (AU.music && AU.ctx) auMusicStart(false); show(); };
+  show(); }
 // the lightning (the maintainer, 9 December 2026: the ambient movies played as in the game; ambient/ambient.json from
 // the disassembly's reference/myst3/amateria_ambient/ambient_json.py). At MACA 4 and 7, MALL 1-15 and 17 and MAWW 1 a
 // background script waits on the seconds countdown (var 70, kept across nodes: one deadline here), then plays one of
@@ -1676,9 +1678,9 @@ async function moviePlayKey(key, at) {                   // a movie that opens a
 // its own sound, then the node it leads to with no fade. Each movie stores the way its first frame looks and its last
 // (metadata v1, v2: Myst3Engine::getMovieLookAt, the view the game turns to before it, lookAtMovieStart, and leaves
 // after it); the game draws them 80 degrees across (the first frame against the node's faces at v1, 80 degrees: 1.6 to 6.6
-// levels for most; movie_views.py). The panel goes to v1 and the view is left where the viewer has it (the maintainer:
-// no forced turn); a movie whose ends differ (the lifts and rides) moves the panel from v1 to v2 as it plays, the
-// destination's faces rising round it; then the destination node, the view still the viewer's. Movies with no stored view are played flat over the page as before.
+// levels for most; movie_views.py). The panel goes to v1; a movie whose ends differ (the lifts and rides) moves it from
+// v1 to v2 as it plays, the destination's faces rising round it; then the destination node. Camera free (the default:
+// the maintainer, no forced turn): the view stays the viewer's; guided: turned to v1, moved with the ride, left at v2. Movies with no stored view are played flat over the page as before.
 const panelMov = makePanel(23);
 function movPanel(h, p) {
   const q = quatOf(h, p), t = Math.tan(80 * Math.PI / 360), pos = panelMov.geometry.attributes.position;
@@ -1693,8 +1695,9 @@ async function playMovie(s) {
   const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.playsInline = true; v.preload = 'auto'; v.muted = !(AU.on && AU.ctx);
   v.src = MEDIA + 'movies/' + key + '.mp4';
   busyEl.style.display = 'block'; busyEl.textContent = 'loading the movie…';
+  const turned = freeLook ? null : turnQuick(d.v1[1], d.v1[0], 450);   // Camera: guided
   await new Promise(res => { v.oncanplaythrough = res; v.onerror = res; setTimeout(res, 20000); });
-  busyEl.style.display = 'none';
+  busyEl.style.display = 'none'; await turned;
   if (v.error) { busy = false; if (dest) go(dest); return; }
   const [p1, h1] = d.v1, [p2, h2] = d.v2, dh = ((h2 - h1) % 360 + 540) % 360 - 180, moves = Math.abs(dh) > 0.5 || Math.abs(p2 - p1) > 0.5;
   const tex = new THREE.VideoTexture(v); tex.flipY = false; tex.colorSpace = THREE.NoColorSpace; tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
@@ -1709,12 +1712,13 @@ async function playMovie(s) {
     const step = () => {
       if (v.ended || v.error || !movieOn) return res();
       const f = Math.min(1, v.currentTime / (v.duration || d.dur));
-      if (moves) movPanel(h1 + dh * f, p1 + (p2 - p1) * f);
+      if (moves) { const h = h1 + dh * f, p = p1 + (p2 - p1) * f; movPanel(h, p); if (!freeLook) { yaw = h; pitch = p; } }
       if (rise) rise.children.forEach(m => { m.material.opacity = f; });
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step); v.onended = res; setTimeout(res, (d.dur + 5) * 1000);
   });
+  if (!freeLook) { yaw = h2; pitch = p2; }
   if (MOVSET[key] !== undefined) { V[MOVSET[key]] = 1; if (!dest) { const n = here; here = null; await go(n, false, false); } }   // the door open: the node's open faces
   if (dest) await go(dest, true, false);
   panelMov.visible = false; u.map.value = new THREE.Texture(); tex.dispose(); v.pause(); v.removeAttribute('src'); v.load();
@@ -1841,7 +1845,7 @@ function setAuto(b) {
   fb.onclick = () => setFR({ 0: 20, 20: 16, 16: 24, 24: 0 }[FR] ?? 0);
   setFR(FR); }
 document.getElementById('autobtn').onclick = () => setAuto(!autoOn);
-{ const lb = document.getElementById('lookbtn'), show = () => lb.textContent = 'Auto-walk view: ' + (freeLook ? 'free' : 'turned');
+{ const lb = document.getElementById('lookbtn'), show = () => lb.textContent = 'Camera: ' + (freeLook ? 'free' : 'guided');
   lb.onclick = () => { freeLook = !freeLook; localStorage.setItem('amatAutoLook', freeLook ? 'free' : 'turned'); show(); }; show(); }
 let CMP = null, cmpOn = false; const cmpBtn = document.getElementById('cmpbtn');
 const showCmp = () => { if (CMP) cmpBtn.textContent = `${CMP.name}: ${cmpOn || glideOn ? CMP.b : CMP.a}${glideOn && !cmpOn ? ' (glide)' : ''} (${Object.keys(CMP.walks).length} walks)`; };
