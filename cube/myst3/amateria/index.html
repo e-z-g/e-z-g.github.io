@@ -56,6 +56,7 @@
   <button style="display:none" id="doorbtn" title="The door opening: the game's movie (the rest of the door fading open round it), or H3's whole-door renders">Door: game movie</button>
   <button style="display:none" id="sndbtn" title="The game's sounds: the door opening and closing">Sound: on</button>
   <h4>Checking</h4>
+  <button id="lzbtn" title="A lightning flash now, with its thunder after, where the game has lightning (MACA 4 and 7, MALL 1 to 15 and 17, MAWW 1); its timer starts again from it">Lightning now</button>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
   <button id="fpsbtn" title="Full: drawn as fast as the screen goes, every walk timed to one walking speed. 20, 16, 24: drawn that often, every walk frame once a draw at the walk's own speed">Frame rate: full</button>
   <button id="phonebtn" title="A lighter display for phones (auto: on a touch screen): walk frames scaled to 1920x960, the drawing at 1.25 times the screen, at most 20 walk frames a second, a lighter motion blur. Changing it reloads the page">Phone display: auto</button>
@@ -1669,6 +1670,11 @@ function lzTick(now) {
     if (snd && AU.ctx && AU.on && AU.S) auPlay(snd[0], snd[1], snd[2], 85, false);
   }
 }
+document.getElementById('lzbtn').onclick = () => {
+  const at = LZ.A && here && LZ.A.nodes[here];
+  if (!LZ.A) status('the lightning is still loading', 2000); else if (!at) status('no lightning at this node', 2500);
+  else if (busy || VW.mode !== 'nodes') status('lightning shows only in the nodes view, standing still', 2500); else LZ.next = 1;
+};
 { const lzLoop = () => { lzTick(performance.now()); requestAnimationFrame(lzLoop); }; requestAnimationFrame(lzLoop); }
 window.lightning = { get A() { return LZ.A; }, get node() { return LZ.node; }, get shown() { return !!(LZ.mesh && LZ.mesh.visible); }, flashNow() { LZ.next = 1; },
   set rate(r) { LZ.rate = r; },   // for tests: a slowed flash to photograph
