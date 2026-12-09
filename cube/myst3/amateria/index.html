@@ -1672,12 +1672,59 @@ async function moviePlayKey(key, at) {                   // a movie that opens a
   const s = { op: 150, args: [+key.slice(5)] }, was = here, bz = busy; if (here !== at) here = at;
   busy = false; await playMovie(s); busy = bz; if (was !== at) here = was;
 }
-// as the game plays them (moviePlay...Trans: flat over the whole screen, the view locked): the movie over the page,
-// letterboxed, faded in over the view; where its first frame matches the node (movies.json err under 12 levels, its width not at the search's lower limit of 50) the
-// view is turned and narrowed to it first, so the cut is seamless; the destination node set behind it before it fades out
+// as the Tomahna door's (the maintainer, 9 December 2026): the movie on a panel in the room where its view lies, with
+// its own sound, then the node it leads to with no fade. Each movie stores the way its first frame looks and its last
+// (metadata v1, v2: Myst3Engine::getMovieLookAt, the view the game turns to before it, lookAtMovieStart, and leaves
+// after it); the game draws them 80 degrees across (the first frame against the node's faces at v1, 80 degrees: 1.6 to 6.6
+// levels for most; movie_views.py). The view turns to v1, the panel goes there; a movie whose ends differ (the lifts
+// and rides) moves the panel and the view together from v1 to v2 as it plays, the destination's faces rising round it;
+// then the destination node at v2. Movies with no stored view are played flat over the page as before.
+const panelMov = makePanel(23);
+function movPanel(h, p) {
+  const q = quatOf(h, p), t = Math.tan(80 * Math.PI / 360), pos = panelMov.geometry.attributes.position;
+  [[-t, t * 9 / 16], [t, t * 9 / 16], [-t, -t * 9 / 16], [t, -t * 9 / 16]].forEach(([x, y], i) => { tmpV.set(x * D, y * D, -D).applyQuaternion(q); pos.setXYZ(i, tmpV.x, tmpV.y, tmpV.z); });
+  pos.needsUpdate = true;
+}
 async function playMovie(s) {
   const mid = s.op === 150 ? s.args[0] : s.args[1], to = s.op === 150 ? 0 : s.args[0], key = here.slice(0, 4) + '-' + mid, d = MOV[key];
   if (!d || busy) return;
+  if (!d.v1) return playMovieFlat(s, d, key, to);
+  busy = true; const from = here, dest = to ? from.slice(0, 5) + String(to).padStart(4, '0') : null;
+  const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.playsInline = true; v.preload = 'auto'; v.muted = !(AU.on && AU.ctx);
+  v.src = MEDIA + 'movies/' + key + '.mp4';
+  busyEl.style.display = 'block'; busyEl.textContent = 'loading the movie…';
+  const turned = turnQuick(d.v1[1], d.v1[0], 450);
+  await new Promise(res => { v.oncanplaythrough = res; v.onerror = res; setTimeout(res, 20000); });
+  busyEl.style.display = 'none'; await turned;
+  if (v.error) { busy = false; if (dest) go(dest); return; }
+  const [p1, h1] = d.v1, [p2, h2] = d.v2, dh = ((h2 - h1) % 360 + 540) % 360 - 180, moves = Math.abs(dh) > 0.5 || Math.abs(p2 - p1) > 0.5;
+  const tex = new THREE.VideoTexture(v); tex.flipY = false; tex.colorSpace = THREE.NoColorSpace; tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
+  const u = panelMov.material.uniforms; u.map.value = tex; u.feather.value = 0.04; u.alpha.value = 1; movPanel(h1, p1);
+  let rise = null;                                       // the destination's faces round the panel, over a moving movie
+  if (dest && moves) { rise = cube(await loadNode(shown(dest))); rise.children.forEach(m => { m.material.opacity = 0; m.renderOrder = 1; }); scene.add(rise); }
+  movieOn = { v };
+  await v.play().catch(() => { v.muted = true; return v.play(); }).catch(() => {});
+  await new Promise(res => { if ('requestVideoFrameCallback' in v) v.requestVideoFrameCallback(() => res()); else v.addEventListener('timeupdate', res, { once: true }); setTimeout(res, 3000); });
+  panelMov.visible = true;                               // shown once the video has put up a frame (not black)
+  await new Promise(res => {
+    const step = () => {
+      if (v.ended || v.error || !movieOn) return res();
+      const f = Math.min(1, v.currentTime / (v.duration || d.dur));
+      if (moves) { const h = h1 + dh * f, p = p1 + (p2 - p1) * f; movPanel(h, p); yaw = h; pitch = p; }
+      if (rise) rise.children.forEach(m => { m.material.opacity = f; });
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step); v.onended = res; setTimeout(res, (d.dur + 5) * 1000);
+  });
+  yaw = h2; pitch = p2;
+  if (MOVSET[key] !== undefined) { V[MOVSET[key]] = 1; if (!dest) { const n = here; here = null; await go(n, false, false); } }   // the door open: the node's open faces
+  if (dest) await go(dest, true, false);
+  panelMov.visible = false; u.map.value = new THREE.Texture(); tex.dispose(); v.pause(); v.removeAttribute('src'); v.load();
+  if (rise) { scene.remove(rise); rise.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); }); }
+  movieOn = null; busy = false;
+}
+// a movie with no stored view: flat over the page, letterboxed, faded in over the view
+async function playMovieFlat(s, d, key, to) {
   busy = true; const from = here, dest = to ? from.slice(0, 5) + String(to).padStart(4, '0') : null;
   const ov = document.createElement('div'); ov.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;transition:opacity .35s;z-index:5;display:flex;align-items:center;justify-content:center;pointer-events:none';
   const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.playsInline = true; v.preload = 'auto'; v.muted = !(AU.on && AU.ctx);
@@ -1687,14 +1734,12 @@ async function playMovie(s) {
   await new Promise(res => { v.oncanplaythrough = res; v.onerror = res; setTimeout(res, 20000); });
   busyEl.style.display = 'none';
   if (v.error) { ov.remove(); busy = false; if (dest) go(dest); return; }
-  const f0 = fov;
-  if (d.err < 12 && d.fov > 50) { await turnQuick(d.h, d.p, 450); await animate(300, t => { fov = f0 + (d.fov - f0) * t * t * (3 - 2 * t); }); }
   movieOn = { v }; ov.style.opacity = 1;
   await v.play().catch(() => { v.muted = true; return v.play(); }).catch(() => {});
   await new Promise(res => { v.onended = res; v.onerror = res; setTimeout(res, (d.dur + 5) * 1000); });
-  if (MOVSET[key] !== undefined) { V[MOVSET[key]] = 1; if (!dest) { const n = here; here = null; await go(n, false, false); } }   // the door open: the node's open faces
+  if (MOVSET[key] !== undefined) { V[MOVSET[key]] = 1; if (!dest) { const n = here; here = null; await go(n, false, false); } }
   if (dest) await go(dest, true, false);
-  fov = f0; ov.style.opacity = 0; await new Promise(r => setTimeout(r, 400)); ov.remove(); movieOn = null;
+  ov.style.opacity = 0; await new Promise(r => setTimeout(r, 400)); ov.remove(); movieOn = null;
   busy = false;
 }
 wmat.uniforms.nb.value = PHONE ? 3 : 7;
@@ -1822,7 +1867,7 @@ function useVersions() {
 }
 function setCmp(b) { cmpOn = b; useVersions(); }
 cmpBtn.onclick = () => { if (CMP) setCmp(!cmpOn); };
-window.nodeWalk = { go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: () => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && holds(x.cond)); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; },
+window.nodeWalk = { get panelShown() { return panelMov.visible; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: () => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && holds(x.cond)); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
