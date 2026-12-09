@@ -1609,6 +1609,63 @@ addEventListener('pointerdown', auStart, true); addEventListener('keydown', auSt
   const st = document.getElementById('stagebtn'), showSt = () => st.textContent = 'Music stage: ' + musicStage;
   st.onclick = () => { musicStage = musicStage % 4 + 1; localStorage.setItem('amatMusicStage', musicStage); showSt(); if (AU.ctx) auMusicStart(false); };
   showSt(); show(); }
+// the lightning (the maintainer, 9 December 2026: the ambient movies played as in the game; ambient/ambient.json from
+// the disassembly's reference/myst3/amateria_ambient/ambient_json.py). At MACA 4 and 7, MALL 1-15 and 17 and MAWW 1 a
+// background script waits on the seconds countdown (var 70, kept across nodes: one deadline here), then plays one of
+// the node's flashes (var 27: its frames 28..29 of the node's movie, drawn as a rectangle where the game draws it, and
+// only while it plays), restarts the countdown (gap, seconds) and 90 ticks later picks var 26: thunder (915 or 916 at
+// heading 340, spread 85) for two of its values. Entering, the room's script resets a countdown of 46 s or more (MACA 41).
+const LZ = { A: null, vids: new Map(), mesh: null, node: null, next: 0, thunderAt: 0, playing: null, rate: 1 };
+fetch(MEDIA + 'ambient/ambient.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => { LZ.A = j; }).catch(() => {});
+const irand = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+function lzVideo(name) {
+  if (!LZ.vids.has(name)) {
+    const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = MEDIA + 'ambient/' + name;
+    const t = new THREE.VideoTexture(v); t.colorSpace = THREE.SRGBColorSpace; LZ.vids.set(name, { v, t });
+  }
+  return LZ.vids.get(name);
+}
+function lzMesh(e) {                                     // the movie's rectangle, TL TR BR BL in the node frame
+  const [tl, tr, br, bl] = e.corners, [uw, uh] = e.uv, g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([...tl, ...tr, ...br, ...bl], 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, uw, 1, uw, 1 - uh, 0, 1 - uh], 2)); g.setIndex([0, 3, 1, 1, 3, 2]);
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: lzVideo(e.movie).t, side: THREE.DoubleSide, transparent: true, depthTest: false, depthWrite: false }));   // transparent: drawn with the cube's faces, after them by renderOrder
+  m.renderOrder = 3; m.visible = false; m.frustumCulled = false; return m;
+}
+function lzClear() {
+  if (LZ.mesh) { scene.remove(LZ.mesh); LZ.mesh.geometry.dispose(); LZ.mesh.material.dispose(); LZ.mesh = null; }
+  if (LZ.playing) { LZ.playing.v.pause(); LZ.playing = null; } LZ.node = null;
+}
+function lzTick(now) {
+  const A = LZ.A; if (!A) return;
+  const at = here && !busy && !wsphere.visible && !fading && VW.mode === 'nodes' ? A.nodes[here] : null;
+  if (!at) { if (LZ.node) lzClear(); return; }
+  if (LZ.node !== here) {
+    lzClear(); LZ.node = here; LZ.mesh = lzMesh(at); scene.add(LZ.mesh);
+    const rs = (A.rooms[here.slice(0, 4)] || {}).reset_at || 46; if (!LZ.next || LZ.next - now >= rs * 1000) LZ.next = now + irand(...at.gap) * 1000;
+  }
+  const p = LZ.playing;
+  if (p) {
+    if (p.v.ended || p.v.currentTime >= p.end) { p.v.pause(); LZ.mesh.visible = false; LZ.playing = null; }
+    else if (!p.v.seeking && p.v.currentTime >= p.start) LZ.mesh.visible = true;
+  }
+  if (now >= LZ.next) {                                  // a flash: one of the node's, its frames once at 15 a second
+    const [s, e] = at.flash[irand(...at.pick)] || at.flash['1'], vid = lzVideo(at.movie);
+    vid.v.currentTime = (s - 1) / 15; vid.v.playbackRate = LZ.rate; vid.v.play().catch(() => {});
+    LZ.playing = { v: vid.v, start: (s - 1) / 15, end: Math.min(e, at.frames) / 15 };
+    LZ.next = now + irand(...at.gap) * 1000; LZ.thunderAt = now + at.delay / 30 * 1000;
+  }
+  if (LZ.thunderAt && now >= LZ.thunderAt) {             // the thunder, 90 ticks after
+    LZ.thunderAt = 0; const snd = at.thunder && at.sounds[irand(...at.thunder)];
+    if (snd && AU.ctx && AU.on && AU.S) auPlay(snd[0], snd[1], snd[2], 85, false);
+  }
+}
+{ const lzLoop = () => { lzTick(performance.now()); requestAnimationFrame(lzLoop); }; requestAnimationFrame(lzLoop); }
+window.lightning = { get A() { return LZ.A; }, get node() { return LZ.node; }, get shown() { return !!(LZ.mesh && LZ.mesh.visible); }, flashNow() { LZ.next = 1; },
+  set rate(r) { LZ.rate = r; },   // for tests: a slowed flash to photograph
+  get state() { const p = LZ.playing; return { shown: !!(LZ.mesh && LZ.mesh.visible), t: p ? p.v.currentTime : null, seeking: p ? p.v.seeking : null, rs: p ? p.v.readyState : null, end: p ? p.end : null }; },
+  aim() { const e = LZ.A && LZ.A.nodes[here]; if (!e) return; const m = [0, 1, 2].map(i => e.corners.reduce((a, q) => a + q[i], 0) / 4);   // for tests: look at the node's patch
+    yaw = Math.atan2(-m[0], m[2]) * 180 / Math.PI; pitch = Math.atan2(m[1], Math.hypot(m[0], m[2])) * 180 / Math.PI; fov = 70; } };
 const MOV = {}; fetch(MEDIA + 'movies/movies.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => Object.assign(MOV, j)).catch(() => {});
 let movieOn = null;
 async function moviePlayKey(key, at) {                   // a movie that opens a way (TRANS) played where it stands, its variable set
