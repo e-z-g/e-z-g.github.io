@@ -119,12 +119,22 @@
     #video-toggle, #gyro-toggle { display: none; padding: 6px 10px; }
     #gyro-toggle { display: inline-flex; align-items: center; justify-content: center; }
     #video-toggle { font-size: 14px; }
-    #fullscreen-toggle, #help-toggle {
+    #fullscreen-toggle, #share-link, #help-toggle {
       display: inline-flex; align-items: center; justify-content: center; padding: 6px 10px;
     }
     /* Shown only where they can work: see setUpTracking(). */
-    #face-toggle, #xr-toggle { display: none; align-items: center; justify-content: center; padding: 6px 10px; }
-    #xr-toggle { font-size: 11px; font-weight: 700; letter-spacing: 0.5px; }
+    #face-toggle, #xr-toggle, #vr-toggle { display: none; align-items: center; justify-content: center; padding: 6px 10px; }
+    #xr-toggle, #vr-toggle { font-size: 11px; font-weight: 700; letter-spacing: 0.5px; }
+
+    /* "Link copied", and the like: a line at the foot of the screen that fades. */
+    #toast {
+      position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 24px);
+      transform: translateX(-50%); z-index: 10000; pointer-events: none;
+      background: rgba(18,18,20,0.9); color: #fff; border: 1px solid rgba(255,255,255,0.15);
+      border-radius: 6px; padding: 8px 14px; font-size: 13px;
+      opacity: 0; transition: opacity 0.25s;
+    }
+    #toast.active { opacity: 1; }
     #face-toggle.busy { animation: busy 1s ease-in-out infinite; }
     @keyframes busy { 50% { opacity: 0.35; } }
 
@@ -272,6 +282,7 @@
         </svg>
       </button>
       <button id="xr-toggle" title="AR: walk the phone around to move through the scene" aria-label="Enter AR">AR</button>
+      <button id="vr-toggle" title="VR: the scene in a headset, each eye its own view; a thumbstick turns 30 degrees a push" aria-label="Enter VR">VR</button>
       <button id="walk-toggle" style="display:none;" title="Walk to the next node and back, looking round as you go">Walk</button>
       <button id="stereo-toggle" title="Side-by-side 3D with the phone upright: parallel (left picture for the left eye), then cross-eyed, then off" aria-label="Side-by-side 3D">3D</button>
       <button id="fullscreen-toggle" title="Fullscreen (F)" aria-label="Toggle fullscreen">
@@ -281,6 +292,12 @@
       </button>
       <button id="audio-toggle" style="font-size: 16px;">&#9835;</button>
       <input type="range" id="volume-slider" min="0" max="25" value="0">
+      <button id="share-link" title="Copy a link to this view: the age, version, direction, zoom and depth" aria-label="Copy a link to this view">
+        <svg viewBox="0 0 24 24" style="width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; vertical-align:middle;">
+          <path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"></path>
+          <path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"></path>
+        </svg>
+      </button>
       <button id="help-toggle" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
       <div id="dni-trigger" title="View large symbol">
         <svg viewBox="-15 -15 30 30" style="width:100%; height:100%; stroke: rgba(255,255,255,0.8); fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;">
@@ -341,6 +358,7 @@
     </div>
   </div>
 
+  <div id="toast" role="status" aria-live="polite"></div>
   <div id="xr-overlay"><button id="xr-exit" type="button">Exit AR</button><div id="xr-zoom"><button id="xr-zoom-out" type="button" aria-label="Wider view">&minus;</button><button id="xr-zoom-in" type="button" aria-label="Narrower view">+</button></div></div>
   <video id="face-video" playsinline muted style="display:none;"></video>
 
@@ -598,7 +616,28 @@
       }
     ];
 
-    let currentLocation = locations[1];
+    // --- Shareable view state ---
+    // The age and version live in the hash, and a link from the link button
+    // adds the direction, zoom and depth, so a view can be sent to someone.
+    // `#custom` (the stitcher's hand-off) predates this and still works.
+    // Ages are named by their name in lower case without spaces or brackets:
+    // #age=amateriamass84&q=0.
+    const slugOf = (loc) => loc.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const locationByKey = (key) => locations.find(l => slugOf(l) === key);
+    function parseHash() {
+      const raw = location.hash.replace(/^#/, '');
+      if (!raw) return {};
+      if (!raw.includes('=')) return { legacy: raw };
+      const p = new URLSearchParams(raw);
+      const num = (k) => { const v = parseFloat(p.get(k)); return Number.isFinite(v) ? v : undefined; };
+      return {
+        age: p.get('age') || undefined,
+        q: num('q'), lon: num('lon'), lat: num('lat'), fov: num('fov'), depth: num('depth')
+      };
+    }
+    const initialState = parseHash();
+
+    let currentLocation = (initialState.age && locationByKey(initialState.age)) || locations[1];
     let currentVersionIndex = 0;
     // `Original` is the untouched game capture; the other versions are
     // AI-upscaled derivatives of it. They stay folded away until asked for.
@@ -2203,6 +2242,90 @@
     // Backdrop only — a click on the panel itself shouldn't dismiss it.
     helpOverlay.addEventListener('click', (e) => { if (e.target === helpOverlay) toggleHelp(false); });
 
+    // --- Toast ---
+    const toastEl = document.getElementById('toast');
+    let toastTimer = null;
+    function toast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('active');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('active'), 1800);
+    }
+
+    // --- Share link ---
+    // The link carries the camera as well as the age, so it opens on the same
+    // framing rather than at the age's default heading.
+    function currentStateUrl() {
+      const p = new URLSearchParams();
+      p.set('age', slugOf(currentLocation));
+      p.set('q', String(currentVersionIndex));
+      // Read from where the camera points, not lon/lat, which stand still while
+      // the gyroscope is steering.
+      const q = camera.getWorldQuaternion(new THREE.Quaternion());
+      const f = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+      const viewLat = 90 - THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(f.y, -1, 1)));
+      const viewLon = THREE.MathUtils.radToDeg(Math.atan2(f.z, f.x));
+      p.set('lon', viewLon.toFixed(1));
+      p.set('lat', viewLat.toFixed(1));
+      p.set('fov', camera.fov.toFixed(0));
+      if (hasActiveDepth) p.set('depth', document.getElementById('displacement-slider').value);
+      return `${location.origin}${location.pathname}${location.search}#${p}`;
+    }
+
+    async function copyShareLink() {
+      const url = currentStateUrl();
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('Link to this view copied');
+      } catch (e) {
+        // The clipboard needs a secure context and, on some browsers, focus.
+        // The write is claimed first so the hashchange handler doesn't take the
+        // address bar's change for someone pasting a link and reload the scene.
+        selfWrittenHash = '#' + url.split('#')[1];
+        location.hash = selfWrittenHash;
+        toast('Copy the address bar to share this view');
+      }
+    }
+    document.getElementById('share-link').addEventListener('click', copyShareLink);
+
+    // The hash follows the age and version without a history entry per click;
+    // the camera goes into it only when a link is asked for.
+    let selfWrittenHash = '';
+    function syncHash() {
+      const p = new URLSearchParams();
+      p.set('age', slugOf(currentLocation));
+      p.set('q', String(currentVersionIndex));
+      selfWrittenHash = `#${p}`;
+      history.replaceState(null, '', `${location.pathname}${location.search}${selfWrittenHash}`);
+    }
+
+    function applyViewState(st) {
+      if (st.lon !== undefined) lon = st.lon;
+      if (st.lat !== undefined) lat = Math.max(-85, Math.min(85, st.lat));
+      if (st.fov !== undefined) {
+        camera.fov = Math.max(30, Math.min(120, st.fov));
+        camera.updateProjectionMatrix();
+      }
+      if (st.depth !== undefined) {
+        const d = Math.max(0, Math.min(100, st.depth));
+        document.getElementById('displacement-slider').value = String(d);
+        setDisplacement(d / 100);
+      }
+    }
+
+    // A link pasted into a viewer already open changes only the hash; the page
+    // does not reload, so without this the link seemed to do nothing.
+    window.addEventListener('hashchange', () => {
+      if (location.hash === selfWrittenHash) return;   // our own write
+      const st = parseHash();
+      if (st.legacy === 'custom') { forceCustomSelection(); syncHash(); loadPanorama('fade'); return; }
+      const loc = st.age ? locationByKey(st.age) : null;
+      // goToLocation applies the age's own depth default, so the link's depth
+      // goes on after it.
+      if (loc) goToLocation(loc, st.q !== undefined ? Math.round(st.q) : 0);
+      applyViewState(st);
+    });
+
     // --- Keyboard ---
     // Held keys drive a per-frame turn rate rather than a per-keypress jump, so
     // arrow-key looking has the same feel as dragging.
@@ -2249,6 +2372,7 @@
       // when not given).
       if (isLocChange) applyDepthDefault(loc);
       updateUI();
+      syncHash();
       loadPanorama(isLocChange ? 'block' : 'fade');
     }
 
@@ -3401,16 +3525,29 @@
     const xrBtn = document.getElementById('xr-toggle');
     const xrOverlay = document.getElementById('xr-overlay');
     let xrSession = null, fovBeforeXr = camera.fov;
+    // 'immersive-ar' on a phone, or 'immersive-vr' in a headset (VR button). A
+    // VR session draws each eye from the headset's own pose and lenses: it has
+    // no DOM overlay and its field of view is not widened.
+    let xrMode = 'immersive-ar';
+    const vrBtn = document.getElementById('vr-toggle');
     const _xrPos = new THREE.Vector3();
 
-    async function enterXr() {
+    async function enterXr(mode = 'immersive-ar') {
       if (xrSession) return;
+      xrMode = mode;
+      const isVr = mode === 'immersive-vr';
       if (head.state !== 'off') stopHeadTracking();   // the session needs the camera
       try {
-        xrOverlay.style.display = 'block';
-        if (dbgEl) xrOverlay.appendChild(dbgEl);
-        const session = await navigator.xr.requestSession('immersive-ar', {
-          optionalFeatures: ['dom-overlay'], domOverlay: { root: xrOverlay } });
+        if (!isVr) {
+          xrOverlay.style.display = 'block';
+          if (dbgEl) xrOverlay.appendChild(dbgEl);
+        }
+        const session = isVr
+          ? await navigator.xr.requestSession('immersive-vr')
+          : await navigator.xr.requestSession('immersive-ar', {
+              optionalFeatures: ['dom-overlay'], domOverlay: { root: xrOverlay } });
+        xrSnapArmed = false;
+        vrBtn.classList.toggle('active', isVr);
         if (gyroActive) adoptCameraAngles();
         fovBeforeXr = camera.fov;
         xrSession = session;
@@ -3423,7 +3560,7 @@
       } catch (e) {
         if (xrSession) { try { await xrSession.end(); } catch (_) { /* already over */ } }
         onXrEnd();
-        showLoadError('AR', enterXr, `couldn't start (${(e && (e.message || e.name)) || 'unknown error'}).`);
+        showLoadError(isVr ? 'VR' : 'AR', () => enterXr(mode), `couldn't start (${(e && (e.message || e.name)) || 'unknown error'}).`);
       }
     }
 
@@ -3435,6 +3572,7 @@
       world.position.set(0, 0, 0);
       world.rotation.set(0, 0, 0);
       xrOverlay.style.display = 'none';
+      vrBtn.classList.remove('active');
       if (dbgEl) document.body.appendChild(dbgEl);
       // three.js copies the headset's field of view into the camera.
       camera.fov = fovBeforeXr;
@@ -3456,10 +3594,15 @@
 
     function xrFrame(time, frame) {
       const xrCam = renderer.xr.getCamera();
-      for (const c of xrCam.cameras) {
-        const e = c.projectionMatrix.elements;
-        e[0] /= xrZoom; e[5] /= xrZoom;
-        c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
+      // A headset's lenses fix its field of view: only a phone's AR view is widened.
+      if (xrMode === 'immersive-ar') {
+        for (const c of xrCam.cameras) {
+          const e = c.projectionMatrix.elements;
+          e[0] /= xrZoom; e[5] /= xrZoom;
+          c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
+        }
+      } else {
+        pollXrTurn();
       }
       const ref = renderer.xr.getReferenceSpace();
       const pose = frame && ref ? frame.getViewerPose(ref) : null;
@@ -3479,7 +3622,33 @@
       renderer.render(scene, camera);
     }
 
-    xrBtn.addEventListener('click', enterXr);
+    // Thumbstick snap-turn in a headset, so someone seated can face the whole
+    // sphere: each push turns the world 30 degrees about the head, and the
+    // stick has to come back to the middle before the next. Turning the world
+    // one way is turning the viewer the other, so a push right adds to its yaw.
+    let xrSnapArmed = false;
+    const XR_SNAP_RAD = THREE.MathUtils.degToRad(30);
+    function pollXrTurn() {
+      if (!xrSession) return;
+      let turn = 0;
+      for (const src of xrSession.inputSources) {
+        const gp = src.gamepad;
+        if (!gp || !gp.axes) continue;
+        // Axis 2 is the thumbstick in the xr-standard mapping; axis 0 the
+        // touchpad of a controller that has only that.
+        const x = gp.axes.length > 2 ? gp.axes[2] : (gp.axes[0] || 0);
+        if (Math.abs(x) > Math.abs(turn)) turn = x;
+      }
+      if (Math.abs(turn) > 0.6) {
+        if (!xrSnapArmed) { world.rotation.y += Math.sign(turn) * XR_SNAP_RAD; xrSnapArmed = true; }
+      } else if (Math.abs(turn) < 0.3) {
+        xrSnapArmed = false;
+      }
+    }
+
+    xrBtn.addEventListener('click', () => enterXr('immersive-ar'));
+    // In VR the page stays on the computer's screen: the same button ends it.
+    vrBtn.addEventListener('click', () => { if (xrSession) xrSession.end(); else enterXr('immersive-vr'); });
     document.getElementById('xr-exit').addEventListener('click', () => { if (xrSession) xrSession.end(); });
 
     // Offer each only where it can work.
@@ -3488,6 +3657,9 @@
       navigator.xr.isSessionSupported('immersive-ar')
         .then(ok => { if (ok) xrBtn.style.display = 'inline-flex'; })
         .catch(() => { /* no AR here */ });
+      navigator.xr.isSessionSupported('immersive-vr')
+        .then(ok => { if (ok) vrBtn.style.display = 'inline-flex'; })
+        .catch(() => { /* no headset here */ });
     }
 
     // --- ?debug readout ---
@@ -3766,7 +3938,7 @@
             if (v.ai) btn.title = 'AI-upscaled from the original capture';
             btn.onclick = () => {
               if (currentVersionIndex !== idx && !isTransitioning) {
-                currentVersionIndex = idx; updateUI(); loadPanorama('fade');
+                currentVersionIndex = idx; updateUI(); syncHash(); loadPanorama('fade');
               }
             };
             qBar.appendChild(btn);
@@ -3790,6 +3962,13 @@
 
     setTransitionUniform('uAspect', window.innerWidth / window.innerHeight);
     applyDepthDefault(currentLocation);
+    // The rest of a deep link: the age was taken when currentLocation was set;
+    // the version, camera and depth need the controls to exist first, and the
+    // depth goes on after the age's own default.
+    if (initialState.q !== undefined) {
+      currentVersionIndex = Math.max(0, Math.min(currentLocation.versions.length - 1, Math.round(initialState.q)));
+    }
+    applyViewState(initialState);
     updateUI();
     // Compile the currently bound programs up front so the shader build doesn't
     // land inside the first rendered frame.
@@ -3804,7 +3983,8 @@
     // sign the user has just come from the stitcher.
     (async () => {
       await takeHandoffAtlases();
-      if (location.hash === '#custom') forceCustomSelection();
+      if (initialState.legacy === 'custom') forceCustomSelection();
+      syncHash();
       loadPanorama('block');
     })();
 

@@ -202,6 +202,25 @@ ceiling of `TRACK_REACH` (1.5) budgets rather than stopping dead.
   eye exactly that offset from the panorama's centre. The page's own rAF loop
   stands down while the session's loop draws, and three.js's copy of the
   headset field of view into the camera is undone on exit.
+- **VR** (a WebXR headset; the button appears when
+  `isSessionSupported('immersive-vr')`). The same session code as AR, with no
+  DOM overlay and without AR's widened field of view: the headset's lenses set
+  it. A thumbstick push turns the `world` group 30 degrees about the head
+  (the stick must come back to the middle before the next turn), so someone
+  seated can face the whole sphere. The VR button on the computer's screen ends
+  the session. Ported on 11 December 2026 from the August branch
+  `claude/myst-exile-vr-improvements-sg6r76`; checked under IWER's emulated
+  Quest 3 (below), not yet in a real headset.
+
+### Links to a view
+
+The hash names the age and version (`#age=amateriamass84&q=0`: the age's name
+in lower case with spaces and brackets left out, the version's index) and is
+kept up to date without history entries. The link button copies a link that
+adds the direction, zoom and depth (`lon`, `lat`, `fov`, `depth`), read from
+where the camera points, so it opens on the same view. A link pasted into a
+viewer already open is followed through `hashchange`. `#custom`, the
+stitcher's hand-off, still opens the custom slot.
 
 ### The motion nudge
 
