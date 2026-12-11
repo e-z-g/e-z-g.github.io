@@ -3547,6 +3547,7 @@
           : await navigator.xr.requestSession('immersive-ar', {
               optionalFeatures: ['dom-overlay'], domOverlay: { root: xrOverlay } });
         xrSnapArmed = false;
+        vrHome = null;
         vrBtn.classList.toggle('active', isVr);
         if (gyroActive) adoptCameraAngles();
         fovBeforeXr = camera.fov;
@@ -3571,6 +3572,8 @@
       renderer.xr.enabled = false;
       world.position.set(0, 0, 0);
       world.rotation.set(0, 0, 0);
+      world.scale.set(1, 1, 1);
+      vrHome = null;
       xrOverlay.style.display = 'none';
       vrBtn.classList.remove('active');
       if (dbgEl) document.body.appendChild(dbgEl);
@@ -3601,12 +3604,15 @@
           e[0] /= xrZoom; e[5] /= xrZoom;
           c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
         }
-      } else {
-        pollXrTurn();
       }
       const ref = renderer.xr.getReferenceSpace();
       const pose = frame && ref ? frame.getViewerPose(ref) : null;
-      if (pose) {
+      if (pose && xrMode === 'immersive-vr') {
+        const p = pose.transform.position;
+        _xrPos.set(p.x, p.y, p.z);
+        pollXrTurn();
+        placeVrWorld();
+      } else if (pose) {
         const p = pose.transform.position;
         _xrPos.set(p.x, p.y, p.z);
         if (hasActiveDepth) trackedOffset(_eye, p.x, p.y, p.z, cameraExcursion());
@@ -3620,6 +3626,58 @@
       }
       updateDebug(time);
       renderer.render(scene, camera);
+    }
+
+    // ── The world's size and place in a headset ──
+    //
+    // A headset takes a unit for a metre and puts the eyes 63 mm apart, while
+    // the panorama is a sphere of SPHERE_RADIUS (50) units whose nearest
+    // surfaces sit at nearRadius, about 4 units at 70% depth: at one unit a
+    // metre every railing within reach looked 4 m off, and the stereo depth
+    // was a seventh of the phone's 3D button's. So in VR the world group is
+    // scaled to put the nearest surface at VR_NEAR_M; the depth slider then
+    // sets how far the farthest is (14 m at 70%, 24 m at 100%). Two limits:
+    // with depth on but low, the whole sphere would shrink round the head, so
+    // its radius stays at least VR_FAR_MIN_M; with depth off the picture is
+    // flat and belongs at infinity, so the world keeps its size and follows the
+    // head entirely (no parallax, as there is none to give).
+    //
+    // Leaning is one to one: the eye's place in the world is the head's travel
+    // since the session began, in the world's units, so the world stands still
+    // as you move. It eases, as trackedOffset does, into a ceiling of
+    // TRACK_REACH camera excursions (about 18 cm at 70% depth), past which the
+    // world comes with you rather than letting the eye reach the mesh's tears.
+    const VR_NEAR_M = 1.2, VR_FAR_MIN_M = 10;
+    let vrHome = null;                       // the head's place when the eye was at the centre
+    const _vrLocal = new THREE.Vector3(), _vrRaw = new THREE.Vector3(), _vrQ = new THREE.Quaternion();
+    const vrScale = () => hasActiveDepth
+      ? Math.max(VR_NEAR_M / nearRadius, VR_FAR_MIN_M / SPHERE_RADIUS) : 1;
+    function placeVrWorld() {
+      const s = vrScale();
+      world.scale.setScalar(s);
+      if (!vrHome) vrHome = _xrPos.clone();
+      // the head's travel, turned into the world's axes and units
+      _vrQ.setFromEuler(world.rotation).invert();
+      _vrRaw.copy(_xrPos).sub(vrHome).applyQuaternion(_vrQ).divideScalar(s);
+      const cap = hasActiveDepth ? TRACK_REACH * cameraExcursion() : 0;
+      const m = _vrRaw.length();
+      if (cap && m) _vrLocal.copy(_vrRaw).multiplyScalar(cap * Math.tanh(m / cap) / m);
+      else _vrLocal.set(0, 0, 0);
+      // world origin = head - R(s * eye), so the eye sits at _vrLocal in the world
+      _eye.copy(_vrLocal).multiplyScalar(s).applyEuler(world.rotation);
+      world.position.copy(_xrPos).sub(_eye);
+      if (dbgEl) {
+        dbg.xr = [_xrPos.x, _xrPos.y, _xrPos.z];
+        dbg.eye = [_vrLocal.x, _vrLocal.y, _vrLocal.z];
+        dbg.vrScale = s;
+      }
+    }
+    // A snap turn swings the world about the head, keeping the eye where it
+    // was in the world: the home is moved to match the new heading.
+    function keepVrEyeThroughTurn() {
+      if (!vrHome) return;
+      const s = world.scale.x;
+      vrHome.copy(_xrPos).sub(_vrRaw.clone().multiplyScalar(s).applyEuler(world.rotation));
     }
 
     // Thumbstick snap-turn in a headset, so someone seated can face the whole
@@ -3640,7 +3698,7 @@
         if (Math.abs(x) > Math.abs(turn)) turn = x;
       }
       if (Math.abs(turn) > 0.6) {
-        if (!xrSnapArmed) { world.rotation.y += Math.sign(turn) * XR_SNAP_RAD; xrSnapArmed = true; }
+        if (!xrSnapArmed) { world.rotation.y += Math.sign(turn) * XR_SNAP_RAD; keepVrEyeThroughTurn(); xrSnapArmed = true; }
       } else if (Math.abs(turn) < 0.3) {
         xrSnapArmed = false;
       }

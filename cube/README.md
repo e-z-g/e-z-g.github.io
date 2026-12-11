@@ -205,10 +205,19 @@ ceiling of `TRACK_REACH` (1.5) budgets rather than stopping dead.
 - **VR** (a WebXR headset; the button appears when
   `isSessionSupported('immersive-vr')`). The same session code as AR, with no
   DOM overlay and without AR's widened field of view: the headset's lenses set
-  it. A thumbstick push turns the `world` group 30 degrees about the head
+  it. A headset takes a unit for a metre with the eyes 63 mm apart, and at one
+  unit a metre the nearest surfaces (`nearRadius`, about 4 units at 70% depth)
+  looked 4 m away, with a seventh of the 3D button's depth. So the `world`
+  group is scaled to put the nearest surface at `VR_NEAR_M` (1.2 m); the depth
+  slider sets the farthest (14 m at 70%, 24 m at 100%), the sphere's radius
+  never under `VR_FAR_MIN_M` (10 m), and with depth off the flat picture keeps
+  its size and follows the head. Leaning is one to one (the world stands still)
+  and eases into a ceiling of `TRACK_REACH` camera excursions, about 18 cm at
+  70%, past which the world comes along rather than letting the eye reach the
+  mesh's tears. A thumbstick push turns the `world` group 30 degrees about the head
   (the stick must come back to the middle before the next turn), so someone
   seated can face the whole sphere. The VR button on the computer's screen ends
-  the session. Ported on 11 December 2026 from the August branch
+  the session, and a snap turn keeps the eye where it was in the world. Ported on 11 December 2026 from the August branch
   `claude/myst-exile-vr-improvements-sg6r76`; checked under IWER's emulated
   Quest 3 (below), not yet in a real headset.
 
