@@ -99,7 +99,9 @@ const holds = c => { const v = Math.abs(c) & 2047; if (c === 1 || c === -1 || !S
 Object.assign(V, { 412: 1, 413: 1, 414: 1, 458: 0, 446: 0 });   // the bridges raised; the door shut; MATO 9's way shut
 const TRANS = { 'MATO-0002>MATO-0003': ['MATO-10002', 458], 'MATO-0003>MATO-0002': ['MATO-10003', 458], 'MATO-0009>MATO-0006': ['MATO-10009', 446] };
 const MOVSET = { 'MATO-10002': 458, 'MATO-10003': 458, 'MATO-10009': 446 };   // what each opening movie sets to 1
-const stateFaces = n => ({ 'MAIS-0031': 'MAIS-0231', 'MAIS-0032': 'MAIS-0232', 'MAIS-0033': 'MAIS-0233' })[n] || (V[458] && n === 'MATO-0002' ? 'MATO-0102' : V[458] && n === 'MATO-0003' ? 'MATO-0203' : n);
+// MAWW 1: the peg-ring machine's rings, which the game draws over the cube from movies 12001 and 13001 (frame var 34
+// and 35, both 2 on entry), drawn into the faces (movie_walks/overlay_faces.py, 10 December 2026)
+const stateFaces = n => ({ 'MAIS-0031': 'MAIS-0231', 'MAIS-0032': 'MAIS-0232', 'MAIS-0033': 'MAIS-0233', 'MAWW-0001': 'MAWW-0001r' })[n] || (V[458] && n === 'MATO-0002' ? 'MATO-0102' : V[458] && n === 'MATO-0003' ? 'MATO-0203' : n);
 const woman = 2;                                         // always there (the maintainer, 25 November 2026; it was a switch): the game's frames of her drawn into TOHO 1 and 2's faces and H3's walk, her loops playing
 // the door open (104, 105), and the woman drawn in where she is seen (1, 2, 3, 4 and 104: the first frame of her loops)
 const WOMANFACES = [];
