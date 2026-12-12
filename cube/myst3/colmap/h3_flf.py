@@ -55,6 +55,9 @@ def main():
     ap.add_argument('--denoise', type=float, default=1.0)
     ap.add_argument('--guide', nargs=2, action='append', default=[], metavar=('PNG', 'FRAME'),
                     help='a picture the walk passes through at FRAME (MiniMaxH3AddGuide); repeat for more')
+    ap.add_argument('--inpaint-source', help='a video whose pixels outside --inpaint-mask are kept: H3 Fun ControlNet-Union inpainting '
+                    '(the movie walks, 11 December 2026: the game\'s movie as a fixed centre, the walk drawn round it)')
+    ap.add_argument('--inpaint-mask', help='a video, white where the walk is drawn, black where --inpaint-source shows')
     ap.add_argument('--control-patch', default='minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors')
     ap.add_argument('--prompt', default='A smooth, steady first-person camera walking slowly forward along the pier, the same place '
                     'throughout, the scene getting nearer, no cuts, static lighting. Audio: soft footsteps on wood, gentle waves.')
@@ -76,6 +79,9 @@ def main():
         shutil.copy(a.control, os.path.join(a.comfy_input, 'h3_control.mp4'))
     if a.init:
         shutil.copy(a.init, os.path.join(a.comfy_input, 'h3_init.mp4'))
+    if a.inpaint_source:
+        shutil.copy(a.inpaint_source, os.path.join(a.comfy_input, 'h3_inpaint_source.mp4'))
+        shutil.copy(a.inpaint_mask, os.path.join(a.comfy_input, 'h3_inpaint_mask.mp4'))
     for f, n in ((a.first, 'h3_first.png'), (a.last, 'h3_last.png')):
         shutil.copy(f, os.path.join(a.comfy_input, n)); names.append(n)
     for k, (f, _) in enumerate(a.guide):
@@ -123,14 +129,23 @@ def main():
                                                                             'image': [str(80 + 2 * k), 0], 'frame_idx': int(fr)}}
           cond = [str(81 + 2 * k), 0]
       g['9']['inputs']['conditioning'] = cond
-      if a.control:
-          # the turbo-LoRA'd model through the ControlNet patch, guided by the control video's frames
+      if a.control or a.inpaint_source:
+          # the turbo-LoRA'd model through the ControlNet patch, guided by the control video's frames and/or inpainting
           g['30'] = {'class_type': 'ModelPatchLoader', 'inputs': {'name': a.control_patch}}
-          g['31'] = {'class_type': 'LoadVideo', 'inputs': {'file': 'h3_control.mp4'}}
-          g['32'] = {'class_type': 'GetVideoComponents', 'inputs': {'video': ['31', 0]}}
           g['33'] = {'class_type': 'MiniMaxH3FunControlNetApply', 'inputs': {'model': g['9']['inputs']['model'], 'model_patch': ['30', 0], 'vae': ['4', 0],
                                                                              'strength': a.control_strength, 'start_percent': 0.0,
-                                                                             'end_percent': a.control_end, 'control_video': ['32', 0]}}
+                                                                             'end_percent': a.control_end}}
+          if a.control:
+              g['31'] = {'class_type': 'LoadVideo', 'inputs': {'file': 'h3_control.mp4'}}
+              g['32'] = {'class_type': 'GetVideoComponents', 'inputs': {'video': ['31', 0]}}
+              g['33']['inputs']['control_video'] = ['32', 0]
+          if a.inpaint_source:
+              g['34'] = {'class_type': 'LoadVideo', 'inputs': {'file': 'h3_inpaint_source.mp4'}}
+              g['35'] = {'class_type': 'GetVideoComponents', 'inputs': {'video': ['34', 0]}}
+              g['36'] = {'class_type': 'LoadVideo', 'inputs': {'file': 'h3_inpaint_mask.mp4'}}
+              g['37'] = {'class_type': 'GetVideoComponents', 'inputs': {'video': ['36', 0]}}
+              g['38'] = {'class_type': 'ImageToMask', 'inputs': {'image': ['37', 0], 'channel': 'red'}}
+              g['33']['inputs'].update(source_video=['35', 0], mask=['38', 0])
           g['9']['inputs']['model'] = ['33', 0]
           g['12']['inputs']['model'] = ['33', 0]
       if a.init:
