@@ -61,6 +61,8 @@ def main():
     ap.add_argument('--keep', nargs=2, metavar=('VIDEO', 'MASK_VIDEO'), help='VIDEO held fixed where MASK_VIDEO is black, at every step '
                     '(a latent noise mask, MiniMaxH3KeepLatent in pc_scripts/comfy_nodes/minimax_h3_init.py); the model draws the white')
     ap.add_argument('--keep-shrink', type=int, default=1)
+    ap.add_argument('--no-last', action='store_true', help='LAST not given to H3 as the end frame (still copied; for --keep: the kept video '
+                    'carries the end, and an end frame pulled the rest there early, 12 December 2026)')
     ap.add_argument('--control-patch', default='minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors')
     ap.add_argument('--prompt', default='A smooth, steady first-person camera walking slowly forward along the pier, the same place '
                     'throughout, the scene getting nearer, no cuts, static lighting. Audio: soft footsteps on wood, gentle waves.')
@@ -169,6 +171,9 @@ def main():
           g['48'] = {'class_type': 'MiniMaxH3KeepLatent', 'inputs': {'latent': ['8', 1], 'vae': ['4', 0], 'images': ['45', 0], 'mask_images': ['47', 0],
                                                                     'shrink': a.keep_shrink, 'keep_first': True}}
           g['13']['inputs']['latent_image'] = ['48', 0]
+          g['12']['inputs']['denoise'] = a.denoise          # below 1: the rest starts from the kept video's own frames, noised
+      if a.no_last:
+          g['8']['inputs'].pop('last_frame', None)
       if a.upscale:
           # one or more upscales, each (with --pass2-denoise, one value per upscale or one for all) followed by a pass
           g['50'] = {'class_type': 'LatentUpscaleModelLoader', 'inputs': {'model_name': a.upscale_model}}
