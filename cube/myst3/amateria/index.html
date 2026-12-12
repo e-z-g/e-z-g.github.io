@@ -59,6 +59,7 @@
   <h4>Checking</h4>
   <button id="lzbtn" title="A lightning flash now, with its thunder after, where the game has lightning (MACA 4 and 7, MALL 1 to 15 and 17, MAWW 1); its timer starts again from it">Lightning now</button>
   <button id="waterbtn" title="The game's water ripple: where a node's pictures show water, drawn moving as the game draws it (its own masks and wave settings)">Water: on</button>
+  <button id="ringbtn" title="The resonance rings' ripple: the air in a ring's opening wobbling with its tone, as the game draws it while the ring's sound plays (with Sound off, as if it played)">Ring ripples: on</button>
   <label class="range" title="How strong the water ripple is: 1 is the game's own; higher multiplies the shift by how far below the horizon the water is (the tangent of the angle down, full from 45 degrees), so the horizon stays as still as in the game">Water strength: <span id="wmulv">1</span>×<input id="wmul" type="range" min="1" max="8" step="0.5" value="1"></label>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
   <button id="fpsbtn" title="Full: drawn as fast as the screen goes, every walk timed to one walking speed. 20, 16, 24: drawn that often, every walk frame once a draw at the walk's own speed">Frame rate: full</button>
@@ -171,8 +172,17 @@ function cube(texs) {
 // shift) the picture is drawn as the average of itself and itself shifted by whole-pixel sine waves (in 640 px a face),
 // stepped 'speed' times a second through 'maxstep' + 1 steps; water/water.json gives each node's faces and settings, as
 // read from the game's scripts (amateria_ambient/water_json.py). Face 2 (the floor) has its own wave, as in the game.
-const WATER = {}; let waterOn = localStorage.getItem('amatWater') !== 'off', waterMul = +(localStorage.getItem('amatWaterMul') || 1);
-fetch(MEDIA + 'water/water.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => { Object.assign(WATER, j); if (now && here && !now.userData.water) waterCube(now, here); }).catch(() => {});
+// The resonance rings' ripple (the maintainer, the same day: show those ripples; ScummVM's MagnetEffect): at the ring
+// nodes a mask (magnet/MASS/<node>-f<k>.png, values 1..255 in rings round the opening) and the ring's tone t (1..5,
+// the ring sound playing: 1003 + t): each masked pixel is the average of itself and the pixel trunc(sin(((value +
+// position) % 256) / 255 * 2 pi) * amplitude) below, amplitude (unk1 + strength) / unk2 with strength the tone's track
+// (one byte per 1/30 s of the sound), position moving speed / 10 cycles a second (magnet/magnet.json,
+// amateria_ambient/magnet_json.py). Drawn after the water, as the game does, from the water-rippled picture.
+const WATER = {}, MAGNET = { tones: {}, nodes: {} };
+let waterOn = localStorage.getItem('amatWater') !== 'off', waterMul = +(localStorage.getItem('amatWaterMul') || 1), ringOn = localStorage.getItem('amatRing') !== 'off';
+const fxAgain = () => { if (now && here) fxCube(now, here); };
+fetch(MEDIA + 'water/water.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => { Object.assign(WATER, j); fxAgain(); }).catch(() => {});
+fetch(MEDIA + 'magnet/magnet.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => { if (j) { Object.assign(MAGNET, j); fxAgain(); } }).catch(() => {});
 const wmasks = new Map();
 function wmaskTex(url) {
   if (!wmasks.has(url)) {
@@ -181,36 +191,65 @@ function wmaskTex(url) {
   }
   return wmasks.get(url);
 }
-function waterCube(g, n) {                              // the ripple on a node's cube, if the game has one there
-  const mn = stateFaces(n).slice(0, 9), e = WATER[mn]; if (!e) return;
-  const U = { wstep: { value: 0 }, won: { value: waterOn ? 1 : 0 }, wmul: { value: waterMul }, wfreq: { value: e.freq }, wampl: { value: e.ampl }, watten: { value: e.atten }, woff: { value: e.offset } };
-  g.userData.water = { U, speed: e.speed, maxstep: e.maxstep, node: mn, faces: e.faces };
-  for (const k of e.faces) {
-    const mat = g.children[k - 1].material, mask = wmaskTex(MEDIA + `water/${mn.slice(0, 4)}/${mn}-f${k}.png`), floor = k === 2;
+function fxCube(g, n) {                                 // the water and ring ripples on a node's cube, where the game has them
+  const mn = stateFaces(n).slice(0, 9), e = WATER[mn], r = MAGNET.nodes[mn]; if (!e && !r) return;
+  const U = { wstep: { value: 0 }, won: { value: waterOn ? 1 : 0 }, wmul: { value: waterMul }, wfreq: { value: e ? e.freq : 0 }, wampl: { value: e ? e.ampl : 0 },
+    watten: { value: e ? e.atten : 1 }, woff: { value: e ? e.offset : 0 }, mon: { value: 0 }, mpos: { value: 0 }, mampl: { value: 0 } };
+  g.userData.water = e ? { U, speed: e.speed, maxstep: e.maxstep, node: mn, faces: e.faces } : null;
+  g.userData.ring = r ? { U, node: mn, faces: r.faces, pos: 0, last: 0, tone: 0 } : null;
+  for (let k = 1; k <= 6; k++) {
+    const hw = !!(e && e.faces.includes(k)), hm = !!(r && r.faces.includes(k)); if (!hw && !hm) continue;
+    const mat = g.children[k - 1].material, floor = k === 2;
+    const wm = hw ? wmaskTex(MEDIA + `water/${mn.slice(0, 4)}/${mn}-f${k}.png`) : null, mm = hm ? wmaskTex(MEDIA + `magnet/MASS/${mn}-f${k}.png`) : null;
     mat.onBeforeCompile = sh => {
-      Object.assign(sh.uniforms, U, { wmask: { value: mask } });
+      Object.assign(sh.uniforms, U, { wmask: { value: wm }, mmask: { value: mm } });
       sh.fragmentShader = sh.fragmentShader.replace('#include <map_pars_fragment>', `#include <map_pars_fragment>
-uniform sampler2D wmask; uniform float wstep, won, wmul, wfreq, wampl, watten, woff;
-float wtr(float x) { return sign(x) * floor(abs(x)); }`).replace('#include <map_fragment>', THREE.ShaderChunk.map_fragment.replace(
-        /vec4 sampledDiffuseColor = texture2D\( map, (\w+) \);/, (all, uv) => `${all}
-  float wm = floor(texture2D(wmask, ${uv}).r * 255.0 + 0.5);
+uniform sampler2D wmask, mmask; uniform float wstep, won, wmul, wfreq, wampl, watten, woff, mon, mpos, mampl;
+float wtr(float x) { return sign(x) * floor(abs(x)); }
+vec4 fxW(vec2 uv) {                                     // the picture with the water ripple at uv
+  vec4 c = texture2D(map, uv);
+  ${hw ? `float wm = floor(texture2D(wmask, uv).r * 255.0 + 0.5);
   if (won > 0.5 && wm > 0.0) {
-    float X = min(floor(${uv}.x * 640.0), 639.0), Y = min(floor((1.0 - ${uv}.y) * 640.0), 639.0), T = wstep * 6.2831853, F = wfreq * 0.1 * 6.2831853, u = (X + 0.5 - 320.0) / 320.0, v = (Y + 0.5 - 320.0) / 320.0, dn = ${floor ? '1.0 / max(length(vec2(u, v)), 0.01)' : 'v / sqrt(1.0 + u * u)'},
+    float X = min(floor(uv.x * 640.0), 639.0), Y = min(floor((1.0 - uv.y) * 640.0), 639.0), T = wstep * 6.2831853, F = wfreq * 0.1 * 6.2831853, u = (X + 0.5 - 320.0) / 320.0, v = (Y + 0.5 - 320.0) / 320.0, dn = ${floor ? '1.0 / max(length(vec2(u, v)), 0.01)' : 'v / sqrt(1.0 + u * u)'},
       G = 1.0 + (wmul - 1.0) * clamp(dn, 0.0, 1.0), A = wampl / 20.0 * G, dx, dy;
     ${floor ? `dx = wtr(sin(X / 640.0 * F + T) / 2.0 * (X == 320.0 ? 2.0 : 1.0) * A); dy = wtr(sin(Y / 640.0 * F + T) / 2.0 * (Y == 320.0 ? 2.0 : 1.0) * A);`
             : `float st = min(4.0, floor(320.0 * (9.0 - floor(Y / 64.0)) / watten)), a2 = 640.0 / (641.0 - Y);
     dx = wtr(sin(X / 640.0 * F + T) / 2.0 * (1.25 - 0.25 * st) * A + 0.5); dy = wtr(sin(Y / 640.0 * F * a2 + T) / 2.0 / a2 * A);`}
-    if (wm < 8.0) { float c = max(0.0, wm - woff) * G; dx = clamp(dx, -c, c); dy = clamp(dy, -c, c); }
-    sampledDiffuseColor = 0.5 * (sampledDiffuseColor + texture2D(map, ${uv} + vec2(dx, -dy) / 640.0));
-  }`));
+    if (wm < 8.0) { float cp = max(0.0, wm - woff) * G; dx = clamp(dx, -cp, cp); dy = clamp(dy, -cp, cp); }
+    c = 0.5 * (c + texture2D(map, uv + vec2(dx, -dy) / 640.0));
+  }` : ''}
+  return c;
+}`).replace('#include <map_fragment>', THREE.ShaderChunk.map_fragment.replace(
+        /vec4 sampledDiffuseColor = texture2D\( map, (\w+) \);/, (all, uv) => `vec4 sampledDiffuseColor = fxW(${uv});
+  ${hm ? `float mmv = floor(texture2D(mmask, ${uv}).r * 255.0 + 0.5);
+  if (mon > 0.5 && mmv > 0.0) {
+    float Y = min(floor((1.0 - ${uv}.y) * 640.0), 639.0), Yd = clamp(Y + wtr(sin(mod(mmv + mpos, 256.0) * 6.2831853 / 255.0) * mampl), 0.0, 639.0);
+    sampledDiffuseColor = 0.5 * (sampledDiffuseColor + fxW(${uv} - vec2(0.0, (Yd - Y) / 640.0)));
+  }` : ''}`));
     };
-    mat.customProgramCacheKey = () => 'water' + (floor ? 'f' : 's'); mat.needsUpdate = true;
+    mat.customProgramCacheKey = () => 'fx' + (floor ? 'f' : 's') + (hw ? 'w' : '') + (hm ? 'm' : ''); mat.needsUpdate = true;
   }
+}
+function ringNow(n) {                                   // the ring sound playing (1004..1008: tones 1..5) and the second in it
+  if (AU.ctx) {
+    for (const [id, h] of AU.loops) if (id >= 1004 && id <= 1008 && h && !h.then && !h.ended && h.src.buffer)
+      return { tone: id - 1003, sec: (AU.ctx.currentTime - h.startedAt) % h.src.buffer.duration };
+    if (AU.on) return null;                              // sound on and the ring's not (yet) playing: no ripple, as in the game
+  }
+  const s = AU.S && (AU.S.nodes[n] || {}).loops, l = s && s.find(x => x[0] >= 1004 && x[0] <= 1008);   // sound off: the node's tone on a clock
+  return l ? { tone: l[0] - 1003, sec: (performance.now() / 1000) % 3.420136 } : null;
 }
 function waterTick(t) {
   for (const g of [now, fading && fading.old]) {
-    const w = g && g.userData.water; if (!w) continue;
-    w.U.wstep.value = (Math.floor(t / Math.floor(1000 / w.speed)) % (w.maxstep + 1)) / w.maxstep; w.U.won.value = waterOn ? 1 : 0; w.U.wmul.value = waterMul;
+    const w = g && g.userData.water, r = g && g.userData.ring;
+    if (w) { w.U.wstep.value = (Math.floor(t / Math.floor(1000 / w.speed)) % (w.maxstep + 1)) / w.maxstep; w.U.won.value = waterOn ? 1 : 0; w.U.wmul.value = waterMul; }
+    if (r) {
+      const q = ringOn && g === now ? ringNow(here) : null, T = q && MAGNET.tones[q.tone];
+      if (!T) { r.U.mon.value = 0; r.last = 0; r.tone = 0; continue; }
+      const s = T.strength[Math.floor(q.sec * 30)] ?? 0; r.U.mampl.value = (T.unk1 + s) / T.unk2; r.tone = q.tone;
+      if (r.last) { r.pos += T.speed * (t - r.last) / 1000 / 10; r.pos -= Math.floor(r.pos); } r.last = t;
+      r.U.mpos.value = Math.floor(r.pos * 256); r.U.mon.value = 1;
+    }
   }
 }
 
@@ -1014,7 +1053,7 @@ async function go(n, push = true, fade = true) {
   if (!NODES[n] || n === here) return;
   const texs = await loadNode(shown(n));
   if (push && here) hist.push(here);
-  const next = cube(texs); waterCube(next, n); scene.add(next);
+  const next = cube(texs); fxCube(next, n); scene.add(next);
   if (now && fade) { const old = now; fading = { old, next, t0: performance.now() }; next.children.forEach(m => m.material.opacity = 0); }
   else if (now) { scene.remove(now); now.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); }); }
   now = next; here = n; sel.value = n; location.hash = num(n);
@@ -1725,6 +1764,8 @@ function lzTick(now) {
 }
 { const b = document.getElementById('waterbtn'), lab = () => b.textContent = 'Water: ' + (waterOn ? 'on' : 'off'); lab();
   b.onclick = () => { waterOn = !waterOn; localStorage.setItem('amatWater', waterOn ? 'on' : 'off'); lab(); };
+  const rb = document.getElementById('ringbtn'), rl = () => rb.textContent = 'Ring ripples: ' + (ringOn ? 'on' : 'off'); rl();
+  rb.onclick = () => { ringOn = !ringOn; localStorage.setItem('amatRing', ringOn ? 'on' : 'off'); rl(); };
   const r = document.getElementById('wmul'), v = document.getElementById('wmulv'); r.value = waterMul; v.textContent = waterMul;
   r.oninput = () => { waterMul = +r.value; v.textContent = waterMul; localStorage.setItem('amatWaterMul', waterMul); }; }
 document.getElementById('lzbtn').onclick = () => {
@@ -2230,7 +2271,7 @@ function useVersions() {
 }
 function setCmp(b) { cmpOn = b; useVersions(); }
 cmpBtn.onclick = () => { if (CMP) { setCmp(!cmpOn); localStorage.setItem('amatFrames', cmpOn ? '73' : '39'); } };
-window.nodeWalk = { get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; },
+window.nodeWalk = { get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; },
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
