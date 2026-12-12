@@ -58,6 +58,9 @@ def main():
     ap.add_argument('--inpaint-source', help='a video whose pixels outside --inpaint-mask are kept: H3 Fun ControlNet-Union inpainting '
                     '(the movie walks, 11 December 2026: the game\'s movie as a fixed centre, the walk drawn round it)')
     ap.add_argument('--inpaint-mask', help='a video, white where the walk is drawn, black where --inpaint-source shows')
+    ap.add_argument('--keep', nargs=2, metavar=('VIDEO', 'MASK_VIDEO'), help='VIDEO held fixed where MASK_VIDEO is black, at every step '
+                    '(a latent noise mask, MiniMaxH3KeepLatent in pc_scripts/comfy_nodes/minimax_h3_init.py); the model draws the white')
+    ap.add_argument('--keep-shrink', type=int, default=1)
     ap.add_argument('--control-patch', default='minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors')
     ap.add_argument('--prompt', default='A smooth, steady first-person camera walking slowly forward along the pier, the same place '
                     'throughout, the scene getting nearer, no cuts, static lighting. Audio: soft footsteps on wood, gentle waves.')
@@ -79,6 +82,8 @@ def main():
         shutil.copy(a.control, os.path.join(a.comfy_input, 'h3_control.mp4'))
     if a.init:
         shutil.copy(a.init, os.path.join(a.comfy_input, 'h3_init.mp4'))
+    if a.keep:
+        shutil.copy(a.keep[0], os.path.join(a.comfy_input, 'h3_keep.mp4')); shutil.copy(a.keep[1], os.path.join(a.comfy_input, 'h3_keep_mask.mp4'))
     if a.inpaint_source:
         shutil.copy(a.inpaint_source, os.path.join(a.comfy_input, 'h3_inpaint_source.mp4'))
         shutil.copy(a.inpaint_mask, os.path.join(a.comfy_input, 'h3_inpaint_mask.mp4'))
@@ -155,6 +160,15 @@ def main():
           g['42'] = {'class_type': 'MiniMaxH3VideoInitLatent', 'inputs': {'latent': ['8', 1], 'vae': ['4', 0], 'images': ['41', 0]}}
           g['13']['inputs']['latent_image'] = ['42', 0]
           g['12']['inputs']['denoise'] = a.denoise
+      if a.keep:
+          # the kept video's latent as the starting latent, its noise mask holding the kept cells at every step
+          g['44'] = {'class_type': 'LoadVideo', 'inputs': {'file': 'h3_keep.mp4'}}
+          g['45'] = {'class_type': 'GetVideoComponents', 'inputs': {'video': ['44', 0]}}
+          g['46'] = {'class_type': 'LoadVideo', 'inputs': {'file': 'h3_keep_mask.mp4'}}
+          g['47'] = {'class_type': 'GetVideoComponents', 'inputs': {'video': ['46', 0]}}
+          g['48'] = {'class_type': 'MiniMaxH3KeepLatent', 'inputs': {'latent': ['8', 1], 'vae': ['4', 0], 'images': ['45', 0], 'mask_images': ['47', 0],
+                                                                    'shrink': a.keep_shrink, 'keep_first': True}}
+          g['13']['inputs']['latent_image'] = ['48', 0]
       if a.upscale:
           # one or more upscales, each (with --pass2-denoise, one value per upscale or one for all) followed by a pass
           g['50'] = {'class_type': 'LatentUpscaleModelLoader', 'inputs': {'model_name': a.upscale_model}}
