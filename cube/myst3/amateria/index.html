@@ -59,7 +59,7 @@
   <h4>Checking</h4>
   <button id="lzbtn" title="A lightning flash now, with its thunder after, where the game has lightning (MACA 4 and 7, MALL 1 to 15 and 17, MAWW 1); its timer starts again from it">Lightning now</button>
   <button id="waterbtn" title="The game's water ripple: where a node's pictures show water, drawn moving as the game draws it (its own masks and wave settings)">Water: on</button>
-  <label class="range" title="How strong the water ripple is: 1 is the game's own; higher multiplies the shift (and the mask's soft edges with it)">Water strength: <span id="wmulv">1</span>×<input id="wmul" type="range" min="1" max="8" step="0.5" value="1"></label>
+  <label class="range" title="How strong the water ripple is: 1 is the game's own; higher multiplies the shift by how far below the horizon the water is (the tangent of the angle down, full from 45 degrees), so the horizon stays as still as in the game">Water strength: <span id="wmulv">1</span>×<input id="wmul" type="range" min="1" max="8" step="0.5" value="1"></label>
   <button id="facebtn" title="The cube's faces and seams">Faces: off</button>
   <button id="fpsbtn" title="Full: drawn as fast as the screen goes, every walk timed to one walking speed. 20, 16, 24: drawn that often, every walk frame once a draw at the walk's own speed">Frame rate: full</button>
   <button id="phonebtn" title="A lighter display for phones (auto: on a touch screen): walk frames scaled to 1920x960, the drawing at 1.25 times the screen, at most 20 walk frames a second, a lighter motion blur. Changing it reloads the page">Phone display: auto</button>
@@ -195,11 +195,12 @@ float wtr(float x) { return sign(x) * floor(abs(x)); }`).replace('#include <map_
         /vec4 sampledDiffuseColor = texture2D\( map, (\w+) \);/, (all, uv) => `${all}
   float wm = floor(texture2D(wmask, ${uv}).r * 255.0 + 0.5);
   if (won > 0.5 && wm > 0.0) {
-    float X = min(floor(${uv}.x * 640.0), 639.0), Y = min(floor((1.0 - ${uv}.y) * 640.0), 639.0), T = wstep * 6.2831853, F = wfreq * 0.1 * 6.2831853, A = wampl / 20.0 * wmul, dx, dy;
+    float X = min(floor(${uv}.x * 640.0), 639.0), Y = min(floor((1.0 - ${uv}.y) * 640.0), 639.0), T = wstep * 6.2831853, F = wfreq * 0.1 * 6.2831853, u = (X + 0.5 - 320.0) / 320.0, v = (Y + 0.5 - 320.0) / 320.0, dn = ${floor ? '1.0 / max(length(vec2(u, v)), 0.01)' : 'v / sqrt(1.0 + u * u)'},
+      G = 1.0 + (wmul - 1.0) * clamp(dn, 0.0, 1.0), A = wampl / 20.0 * G, dx, dy;
     ${floor ? `dx = wtr(sin(X / 640.0 * F + T) / 2.0 * (X == 320.0 ? 2.0 : 1.0) * A); dy = wtr(sin(Y / 640.0 * F + T) / 2.0 * (Y == 320.0 ? 2.0 : 1.0) * A);`
             : `float st = min(4.0, floor(320.0 * (9.0 - floor(Y / 64.0)) / watten)), a2 = 640.0 / (641.0 - Y);
     dx = wtr(sin(X / 640.0 * F + T) / 2.0 * (1.25 - 0.25 * st) * A + 0.5); dy = wtr(sin(Y / 640.0 * F * a2 + T) / 2.0 / a2 * A);`}
-    if (wm < 8.0) { float c = max(0.0, wm - woff) * wmul; dx = clamp(dx, -c, c); dy = clamp(dy, -c, c); }
+    if (wm < 8.0) { float c = max(0.0, wm - woff) * G; dx = clamp(dx, -c, c); dy = clamp(dy, -c, c); }
     sampledDiffuseColor = 0.5 * (sampledDiffuseColor + texture2D(map, ${uv} + vec2(dx, -dy) / 640.0));
   }`));
     };
