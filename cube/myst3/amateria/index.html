@@ -1849,7 +1849,7 @@ async function playMovieWalk(key, d, mw, dest) {
   if (v.error || sv.error) { busy = false; if (dest) go(dest); return; }
   const st = new THREE.VideoTexture(sv); st.colorSpace = THREE.NoColorSpace; st.generateMipmaps = false; st.minFilter = THREE.LinearFilter;   // flipY as the walks' bitmaps
   const tex = new THREE.VideoTexture(v); tex.flipY = false; tex.colorSpace = THREE.NoColorSpace; tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
-  const S = mw.sphere, u = panelMov.material.uniforms; u.map.value = tex; u.feather.value = 0.04; u.alpha.value = 1;
+  const S = mw.sphere, u = panelMov.material.uniforms; u.map.value = tex; u.feather.value = mw.feather || 0.04; u.alpha.value = 1;   // feather: the share of the movie's width its edge fades over (movie_walks.json, else 0.04)
   const n = mw.page.length, fps = mw.fps || 15, look = k => { const P = mw.page[k]; return [P[0][2], P[1][2], P[2][2]]; };
   if (!freeLook) { const [x, y, z] = look(0); await turnQuick(Math.atan2(-x, z) * 180 / Math.PI, Math.asin(Math.max(-1, Math.min(1, y))) * 180 / Math.PI, 450); }
   movieOn = { v };
