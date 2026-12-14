@@ -1949,11 +1949,15 @@ async function playMovieWalk(key, d, mw, dest) {
   tex.dispose(); st.dispose(); for (const x of [v, sv]) { x.pause(); x.removeAttribute('src'); x.load(); }
   movieOn = null; busy = false;
 }
+// the variant the game plays for the state the page shows (walk.json keeps a hotspot's first movie): MALL 17 to 8 by
+// variables 422 and 421 (25017 with the cart's lid shut; 22017 with it open and 421 at 1, as 10008 the other way), MASS 57
+// to 90 by 444 (14057 with the lid shut; 12057 with it open, as the faces show)
+const MOVSTATE = { 'MALL-25017': 'MALL-22017', 'MASS-14057': 'MASS-12057' };
 async function playMovie(s) {
-  const mid = s.op === 150 ? s.args[0] : s.args[1], to = s.op === 150 ? 0 : s.args[0], key = here.slice(0, 4) + '-' + mid, d = MOV[key];
+  const mid = s.op === 150 ? s.args[0] : s.args[1], to = s.op === 150 ? 0 : s.args[0], key = MOVSTATE[here.slice(0, 4) + '-' + mid] || here.slice(0, 4) + '-' + mid, d = MOV[key];
   if (!d || busy) return;
   if (MW[key] && MW[key].page && movieBoxed) return playMovieBox(key, d, MW[key], to ? here.slice(0, 5) + String(to).padStart(4, '0') : null);
-  if (MW[key] && walksOn) return playMovieWalk(key, d, MW[key], to ? here.slice(0, 5) + String(to).padStart(4, '0') : null);
+  if (MW[key] && MW[key].video && walksOn) return playMovieWalk(key, d, MW[key], to ? here.slice(0, 5) + String(to).padStart(4, '0') : null);
   if (!d.v1) return playMovieFlat(s, d, key, to);
   busy = true; const from = here, dest = to ? from.slice(0, 5) + String(to).padStart(4, '0') : null;
   const v = document.createElement('video'); v.crossOrigin = 'anonymous'; v.playsInline = true; v.preload = 'auto'; v.muted = !(AU.on && AU.ctx);
