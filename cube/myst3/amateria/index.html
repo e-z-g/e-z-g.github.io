@@ -24,6 +24,10 @@
   #tip { position: fixed; pointer-events: none; background: rgba(0,0,0,.75); padding: 2px 6px; border-radius: 4px; font-size: 13px; display: none; }
   #map { position: fixed; right: 8px; bottom: 8px; width: 260px; height: 260px; background: rgba(0,0,0,.72); border: 1px solid #555; border-radius: 6px; touch-action: none; }
   #map.big { width: min(560px, 90vw); height: min(560px, 70vh); }
+  #heading { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.55); border-radius: 6px; padding: 6px 10px; font-size: 13px; font-variant-numeric: tabular-nums; pointer-events: none; display: none; }
+  #menu .setview { display: flex; gap: 6px; align-items: center; padding: 4px 12px 8px; }
+  #menu .setview input { width: 64px; font: inherit; background: #222; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 3px 5px; }
+  #menu .setview button { display: inline-block; width: auto; padding: 3px 8px; border: 1px solid #444; border-radius: 4px; }
   #busy { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,.7); padding: 6px 12px; border-radius: 4px; display: none; pointer-events: none; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/mp4box@0.5.2/dist/mp4box.all.min.js"></script>
@@ -44,6 +48,8 @@
   <button id="fsbtn" title="The page over the whole screen">Full screen: off</button>
   <button id="mapbtn" title="Map of the node layout; double-click it to enlarge">Map: off</button>
   <button id="show" title="Hotspots: off, areas, centres, both">Hotspots: off</button>
+  <button id="hdgbtn" title="Your heading and pitch in degrees, shown at the top of the view as you look and move (the game's heading, as the hotspots and movies give theirs; pitch below the horizon negative)">Heading: hidden</button>
+  <div class="setview" title="Turn the view to a heading and pitch in degrees (a field left empty stays as it is)"><input id="hdgin" type="number" step="any" placeholder="heading" aria-label="heading"><input id="pitin" type="number" step="any" placeholder="pitch" aria-label="pitch"><button id="hdggo">Turn</button></div>
   <h4>Walking</h4>
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
@@ -74,6 +80,7 @@
 <canvas id="map"></canvas>
 <div id="tip"></div>
 <div id="busy"></div>
+<div id="heading"></div>
 <script type="module">
 // Amateria: made from the Tomahna page by amateria_walks/make_page.py (e-z-g-disassembly); what differs is listed there.
 // Tomahna with its walks: the node traveler (node_walk.html) for TOHO and TOHB, where a move plays the walk rendered
@@ -1269,7 +1276,7 @@ renderer.setAnimationLoop(() => {
   const t = performance.now();
   let ticks = null;
   if (cap) { const slot = Math.floor(t * DFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
-  stepClose(t); stepWalk(t, ticks); stepDoor(t); stepWoman(); stepLoops(); stepMBox(t);
+  stepClose(t); stepWalk(t, ticks); stepDoor(t); stepWoman(); stepLoops(); stepMBox(t); showHeading();
   if (!closing && !inClose && !mbox) look();
   if (fading) {
     const f = Math.min(1, (performance.now() - fading.t0) / 350);
@@ -2345,6 +2352,30 @@ function setAuto(b) {
   autoOn = b; document.getElementById('autobtn').textContent = 'Auto-walk: ' + (b ? 'on' : 'off');
   clearTimeout(autoTimer); autoTimer = 0; route = []; if (pre) { pre.p.close(); pre = null; }
   if (b) { if (here) seen.add(here); startYaw = yaw; autoStep(); } else if (here) prioritise(here);
+}
+// the heading shown and set by hand (the maintainer, 14 December 2026): the view's heading (yaw, 0 to 360, the game's
+// convention: the hotspots' and movies' headings) and pitch, at the top of the view; and fields in the menu that turn
+// the view to a typed heading and pitch
+const hdgEl = document.getElementById('heading'), hdgBtn = document.getElementById('hdgbtn');
+let hdgOn = localStorage.getItem('amatHeading') === 'on', hdgLast = '';
+const hdgOf = () => ((yaw % 360) + 360) % 360;
+function showHeading() {
+  if (!hdgOn) return;
+  const t = `heading ${hdgOf().toFixed(1)}°  ·  pitch ${pitch.toFixed(1)}°`; if (t !== hdgLast) { hdgEl.textContent = t; hdgLast = t; }
+}
+{ const lab = () => { hdgBtn.textContent = 'Heading: ' + (hdgOn ? 'shown' : 'hidden'); hdgEl.style.display = hdgOn ? 'block' : 'none'; hdgLast = ''; }; lab();
+  hdgBtn.onclick = () => { hdgOn = !hdgOn; localStorage.setItem('amatHeading', hdgOn ? 'on' : 'off'); lab(); };
+  const hi = document.getElementById('hdgin'), pi = document.getElementById('pitin');
+  const fill = () => { if (document.activeElement !== hi && document.activeElement !== pi) { hi.value = hdgOf().toFixed(1); pi.value = pitch.toFixed(1); } };
+  document.getElementById('menubtn').addEventListener('click', fill);
+  const go = () => {
+    if (busy || inClose || closing || mbox || walking) { status('the view turns once this has finished', 1500); return; }
+    const h = hi.value.trim() === '' ? hdgOf() : +hi.value, p = pi.value.trim() === '' ? pitch : +pi.value;
+    if (!isFinite(h) || !isFinite(p)) { status('heading and pitch are numbers of degrees', 1500); return; }
+    turnQuick(((h % 360) + 360) % 360, Math.max(-89.9, Math.min(89.9, p)), 450);
+  };
+  document.getElementById('hdggo').onclick = go;
+  for (const el of [hi, pi]) el.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') go(); });   // typing in a field: not the page's keys
 }
 { const fsb = document.getElementById('fsbtn'), de = document.documentElement;
   const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
