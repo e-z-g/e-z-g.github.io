@@ -55,6 +55,7 @@
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
   <button id="glidebtn" title="Glide round the longest loop of rendered walks through here, without stopping, the view turning smoothly ahead of each turn">Glide: off</button>
+  <button id="cornerbtn" title="While gliding, take each node's corner as its own rendered clip (where one is made) in place of the walk to the node and the walk out of it" style="display:none">Corners: on</button>
   <button id="lookbtn" title="Guided: auto-walk turns the view to each next walk, and a movie turns it to where it plays and follows a ride. Free: the view stays where you drag it, a movie playing where it lies in the room">Camera: free</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
@@ -537,17 +538,17 @@ let queue = [], total = 0, done = 0, bytes = 0, running = 0; const inflight = ne
 // timed: a short walk went through its 39 frames of 2560x1280 in under a second, more than a device decodes and puts on
 // the card): no more than the view draws, DFPS a second when capped, else 30, chosen evenly by their times; only those
 // decoded (every frame is a key frame)
-function walkPlan(id, n, back) {
+function walkPlan(id, n, back, lo = 0, hi = n - 1) {   // lo, hi: play-order frames, a glide corner's cut (the times from lo)
   // with the view capped (20, 16, 24 a second), every frame once a draw at the walk's own speed: frame times there
   // beat against the draws (frames held and skipped, measured with mv3d/pc/display_sim.py, 30 November 2026); a zip
   // keeps its times (its speed is the point, and its blur hides the beat)
   if (cap && speedMul === 1 && !glideOn) return { idx: null, T: null, oneEach: true, key: 'each' };
   const T = walkTimes(id, n, back); if (!T) return null;
-  const gap = 1000 / (cap ? DFPS : PHONE ? 20 : 30) - 2, idx = [0];
-  for (let k = 1; k < n - 1; k++) if (T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
-  if (idx.length > 1 && T[n - 1] - T[idx[idx.length - 1]] < gap / 2) idx.pop();
-  idx.push(n - 1);
-  return { idx, T: idx.map(k => T[k]), key: idx.join(',') };
+  const gap = 1000 / (cap ? DFPS : PHONE ? 20 : 30) - 2, idx = [lo];
+  for (let k = lo + 1; k < hi; k++) if (T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
+  if (idx.length > 1 && T[hi] - T[idx[idx.length - 1]] < gap / 2) idx.pop();
+  idx.push(hi);
+  return { idx, T: idx.map(k => T[k] - T[lo]), key: idx.join(','), fr: [T[lo] / T[n - 1], T[hi] / T[n - 1]] };   // fr: how far along the walk the two cuts are
 }
 function walkTimes(id, n, back) {                       // ms from a walk's start to each of its frames, in play order
   const e = WJ[id];
@@ -710,9 +711,11 @@ async function move(s, from, rg) {
   busy = true;
   if (!SRC.has(w[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; want(w[0]); await whenLoaded(w[0]); busyEl.style.display = 'none'; if (!SRC.has(w[0])) { busy = false; return go(b); } }   // a walk that would not load: the fade
   loadNode(shown(b));
-  const plan = walkPlan(w[0], wn(w[0]), w[2]), pp = takePre(w[0], rg, w[2], plan), p = pp || player(SRC.get(w[0]), w[2], wn(w[0]), rg, plan && plan.idx);
+  const cr = rangeFor(a, b, w, cornerOut && cornerOut.from === a && cornerOut.to === b ? cornerOut.lo : 0); cornerOut = null;
+  const plan = walkPlan(w[0], wn(w[0]), w[2], cr.lo, cr.hi), pp = takePre(w[0], rg, w[2], plan), p = pp || player(SRC.get(w[0]), w[2], wn(w[0]), rg, plan && plan.idx);
   walking = { p, to: b, leaveShuts, heading: w[1], k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: w[0], back: w[2], prepared: !!pp, wx: w[3], wy: w[4], quat: w[5] ? quatOf(w[1], w[5]) : null };   // a climb: the sphere turned onto its pitch too
   keepFew(w[0]); walking.T = plan ? plan.T : null; walking.oneEach = !!(plan && plan.oneEach);
+  walking.cornerNext = cr.corner; walking.ux = plan && plan.fr ? plan.fr : [0, 1];
 }
 function stepWalk(now, ticks) {                           // ticks: render ticks since the last (24 fps mode), else null
   const w = walking; if (!w) return;
@@ -1330,7 +1333,7 @@ function plan(from) {
   }
   autoWant();
 }
-function autoWant() { for (let i = route.length - 1; i >= 0; i--) { const w = walkFor(route[i].from, route[i].s.to); if (w) want(w[0]); } }   // the first at the front
+function autoWant() { for (let i = route.length - 1; i >= 0; i--) { const c = i + 1 < route.length && cornerFor(route[i].from, route[i].s.to, route[i + 1].s.to); if (c) want(c.id); const w = walkFor(route[i].from, route[i].s.to); if (w) want(w[0]); } }   // the first at the front, each walk's corner after it
 autoPrio = () => { if (zipChain) { zipWant(); return true; } if (!autoOn) return false; autoWant(); return true; };   // the node's other walks not fetched meanwhile
 function takeStep(from) {                                // the route's first step from node from, the route kept LOOK long
   plan(from); const r = route.shift(); if (!r) return null;
@@ -1342,12 +1345,19 @@ function takeStep(from) {                                // the route's first st
 let pre = null;                                          // { id, rg, back, p }
 function prepNext() {
   const w = walking;
-  const nx = zipChain ? zipChain[0] : autoOn ? route[0] : null;   // a zip's next walk, or auto-walk's
-  if (!nx || !w || w.t0 === null || !w.p.ring || nx.from !== w.to) return;
-  const nw = walkFor(nx.from, nx.s.to); if (!nw || !SRC.has(nw[0])) return;
+  if (!w || w.t0 === null || !w.p.ring) return;
+  let nw, plan;
+  if (w.cornerNext) { const c = w.cornerNext; nw = [c.id, c.h, c.back]; plan = walkPlan(c.id, c.n, c.back); }   // a glide corner next
+  else {
+    const nx = zipChain ? zipChain[0] : autoOn ? route[0] : null;   // a zip's next walk, or auto-walk's
+    if (!nx || nx.from !== w.to) return;
+    nw = walkFor(nx.from, nx.s.to); if (!nw || !SRC.has(nw[0])) return;
+    const cr = rangeFor(nx.from, nx.s.to, nw, w.corner ? w.corner.kout : 0); plan = walkPlan(nw[0], wn(nw[0]), nw[2], cr.lo, cr.hi);
+  }
+  if (!SRC.has(nw[0])) return;
   const rg = w.p.ring === ring ? ringB() : ring;
   if (pre && !(pre.id === nw[0] && pre.rg === rg && pre.back === nw[2])) { pre.p.close(); pre = null; }
-  const plan = walkPlan(nw[0], wn(nw[0]), nw[2]), key = plan ? plan.key : '';
+  const key = plan ? plan.key : '';
   if (pre && pre.key !== key) { pre.p.close(); pre = null; }
   if (pre) return;
   pre = { id: nw[0], rg, back: nw[2], key, p: player(SRC.get(nw[0]), nw[2], wn(nw[0]), rg, plan && plan.idx) };
@@ -1393,13 +1403,43 @@ async function launch(s, from, L, rg) {                  // step s's walk starte
 // With the next walk not loaded, the usual arrival, and the walk started once it is.
 function autoHandoff(w) {
   const b = w.to;
+  if (w.cornerNext) return cornerHandoff(w);
   plan(b); if (!route.length) return false;
   const s = route[0].s, nw = walkFor(b, s.to);
   if (!nw || !SRC.has(nw[0])) return false;
   takeStep(b); seen.add(b); walking = null; w.p.close();
   const L = { t: Math.round(performance.now()), from: b, to: s.to, dy: 0, handoff: true }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
-  go(b, true, false).then(() => { if (walking && cubeNow()) cubeNow().visible = false; autoWant(); });
+  if (w.corner) { L.corner = w.corner.id; cornerOut = { from: b, to: s.to, lo: w.corner.kout }; autoWant(); }   // out of a corner: the node already set, the walk out from the corner's last frame
+  else go(b, true, false).then(() => { if (walking && cubeNow()) cubeNow().visible = false; autoWant(); });
   launch(s, b, L, w.p.ring === ring ? ringB() : ring);   // the other ring: the last frame stays on show until the next walk's first
+  return true;
+}
+// Glide's corners (14 December 2026; the maintainer: "rendering videos that smooth the transitions at nodes, for the
+// glide's sake"): walks/corners.json (glide_corners/corner_publish.py) gives, for a node between two walks of a loop,
+// a clip H3 drew from a frame of the walk in (kin, in that walk's play order) to a frame of the walk out (kout), along
+// a curve that leaves along the one and arrives along the other, never touching the node's own picture. Gliding, the
+// walk in stops at kin, the clip plays, and the walk out starts at kout; the node is set behind it as the clip starts.
+// Only where the clip and both walks are loaded (else the walk in plays whole, as before).
+let CORN = {}, cornersOn = (localStorage.getItem('amatCorners') ?? 'on') === 'on', cornerOut = null;   // cornerOut: { from, to, lo } for the walk out
+const cornerFor = (a, n, b) => (glideOn && cornersOn && CORN[a + '>' + n + '>' + b]) || null;   // listed one way, played backwards the other
+function rangeFor(a, b, w, lo) {                        // the frames of walk w (a to b) to play: from lo, and to the next corner's kin
+  const n = wn(w[0]); let hi = n - 1, corner = null;
+  if (glideOn && cornersOn) {
+    const r = route.find(r => r.from === b), c = r && cornerFor(a, b, r.s.to), nw = r && walkFor(b, r.s.to);
+    if (c && c.nin === n && SRC.has(c.id) && nw && SRC.has(nw[0]) && c.kin > lo + 1) { hi = c.kin; corner = c; }
+  }
+  return { lo: glideOn && cornersOn ? lo : 0, hi, corner };
+}
+function cornerHandoff(w) {                              // the walk in at its corner frame: the corner clip in its place
+  const c = w.cornerNext, b = w.to; if (!SRC.has(c.id)) return false;
+  seen.add(b); walking = null; w.p.close();
+  const rg = w.p.ring === ring ? ringB() : ring, plan = walkPlan(c.id, c.n, c.back), pp = takePre(c.id, rg, c.back, plan);
+  const L = { t: Math.round(performance.now()), from: w.vid, to: b, dy: 0, handoff: true, corner: c.id }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
+  walking = { p: pp || player(SRC.get(c.id), c.back, c.n, rg, plan && plan.idx), to: b, leaveShuts: false, heading: c.h, k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: c.id, back: c.back, prepared: !!pp,
+    quat: c.p ? quatOf(c.h, c.p) : null, corner: c, ux: [c.fin, 1 + c.fout] };
+  walking.T = plan ? plan.T : null; keepFew(c.id);
+  go(b, true, false).then(() => { if (walking && cubeNow()) cubeNow().visible = false; autoWant(); });
+  swing(walking, 0, 0, false);                           // the walk out readied while the corner plays
   return true;
 }
 function swing(w, h, p, steer = true) {              // the view eased round to the next move's hotspot while this walk plays, there as it ends (steer false: the view left alone, only the next walk readied)
@@ -1505,10 +1545,11 @@ function glideView(now) {                                // the view along the l
   if (w && w.to && cyc.includes(w.to)) {
     const i = (cyc.indexOf(w.to) - 1 + L) % L; let f = 0;
     if (w.t0 !== null) {
-      if (w.T) f = Math.min(1.3, Math.max(0, (now - w.t0) / w.T[w.T.length - 1]));   // past 1 through the last frame's hold, so the position does not stop at a node
+      if (w.T) f = Math.min(w.ux && w.ux[1] < 1 || w.corner ? 1 : 1.3, Math.max(0, (now - w.t0) / w.T[w.T.length - 1]));   // past 1 through the last frame's hold, so the position does not stop at a node (a cut walk or a corner hands on at 1)
       else { const N = w.p.n - 1; f = Math.min(1, (Math.max(0, w.k) + (w.k < N ? Math.min(1, (now - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0)) / N); }
     }
-    u = D[i] + f * (D[i + 1] - D[i]);
+    const x = w.ux ? w.ux[0] + f * (w.ux[1] - w.ux[0]) : f, j = Math.floor(x), i2 = (i + j) % L, fx = x - j;   // a corner runs from the walk in to the walk out
+    u = D[i2] + fx * (D[i2 + 1] - D[i2]) + (i + j >= L ? tot : 0);
   } else if (glideU !== null) u = glideU;               // between walks (a hand-off waiting): held where the last walk ended
   else if (here && cyc.includes(here)) u = D[cyc.indexOf(here)];
   if (u === null) return;
@@ -2429,6 +2470,16 @@ fetch(MEDIA + 'walks/compare.json', { cache: 'no-cache' }).then(r => r.ok ? r.js
   CMP = j; for (const [id, e] of Object.entries(j.walks)) { WJ[id + j.suffix] = { ...WJ[id], ...e }; if (e.pl) WJ[id + j.suffix + 'p'] = { ...WJ[id], ...e, length: e.pl }; }
   cmpBtn.style.display = ''; if (glideOn || cmpOn) useVersions(); else showCmp();
 }).catch(() => {});
+fetch(MEDIA + 'walks/corners.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => {   // Glide's corners (see cornerFor)
+  if (!j) return; CORN = {};
+  for (const [k, c] of Object.entries(j)) {              // each corner both ways: the other way round it plays backwards
+    WJ[c.id] = { a: c.node, b: c.node, h: c.h, p: c.p, n: c.n, len: c.len, st: c.st, length: c.length };
+    const [a, n, b] = k.split('>'); CORN[k] = { ...c, back: false };
+    CORN[b + '>' + n + '>' + a] = { ...c, back: true, nin: c.nout, kin: c.nout - 1 - c.kout, fin: +(1 - c.fout).toFixed(4), nout: c.nin, kout: c.nin - 1 - c.kin, fout: +(1 - c.fin).toFixed(4) };
+  }
+  const cb = document.getElementById('cornerbtn'); cb.style.display = ''; cb.textContent = `Corners: ${cornersOn ? 'on' : 'off'} (${Object.keys(j).length})`;
+  cb.onclick = () => { cornersOn = !cornersOn; localStorage.setItem('amatCorners', cornersOn ? 'on' : 'off'); cb.textContent = `Corners: ${cornersOn ? 'on' : 'off'} (${Object.keys(CORN).length})`; route = []; };
+}).catch(() => {});
 // Glide plays the 73-frame walks (the maintainer, 7 December 2026: "these lower resolution smooth ones for the glide,
 // where there will be constant motion anyway"); walking node to node keeps the 39-frame ones unless Compare is on
 // On a phone, glide takes each walk's lighter copy (`_73p`: the same 1920x960 frames encoded at CRF 28, about 3.4 MB
@@ -2444,7 +2495,7 @@ function useVersions() {
 }
 function setCmp(b) { cmpOn = b; useVersions(); }
 cmpBtn.onclick = () => { if (CMP) { setCmp(!cmpOn); localStorage.setItem('amatFrames', cmpOn ? '73' : '39'); } };
-window.nodeWalk = { set ovHold(b) { ovHold = !!b; }, ovStep: () => { ovGo++; }, get ovPhase() { return ovPhase; }, get ovShown() { return panelOv.visible; }, get V() { return { ...V }; }, set mbT(t) { mbT = t; }, get mbox() { return mbox ? mbox.phase : null; }, get cuRect() { return cuRect; }, set movieBoxed(b) { movieBoxed = !!b; }, get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, set idle(b) { idleOn = !!b; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { if (RIDES[here + '>' + to]) { playRide(RIDES[here + '>' + to], to); return true; } const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; }, walkFor: (a, b) => !!walkFor(a, b),
+window.nodeWalk = { set ovHold(b) { ovHold = !!b; }, ovStep: () => { ovGo++; }, get ovPhase() { return ovPhase; }, get ovShown() { return panelOv.visible; }, get V() { return { ...V }; }, set mbT(t) { mbT = t; }, get mbox() { return mbox ? mbox.phase : null; }, get cuRect() { return cuRect; }, set movieBoxed(b) { movieBoxed = !!b; }, get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, set idle(b) { idleOn = !!b; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get walkVid() { return walking ? walking.vid : null; }, set cornersOn(b) { cornersOn = !!b; route = []; }, get corners() { return Object.keys(CORN); }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { if (RIDES[here + '>' + to]) { playRide(RIDES[here + '>' + to], to); return true; } const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; }, walkFor: (a, b) => !!walkFor(a, b),
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
