@@ -24,6 +24,7 @@
   #tip { position: fixed; pointer-events: none; background: rgba(0,0,0,.75); padding: 2px 6px; border-radius: 4px; font-size: 13px; display: none; }
   #map { position: fixed; right: 8px; bottom: 8px; width: 260px; height: 260px; background: rgba(0,0,0,.72); border: 1px solid #555; border-radius: 6px; touch-action: none; }
   #map.big { width: min(560px, 90vw); height: min(560px, 70vh); }
+  #skipbtn { position: fixed; right: 8px; bottom: 8px; font: inherit; background: rgba(0,0,0,.55); color: #eee; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; display: none; }
   #heading { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.55); border-radius: 6px; padding: 6px 10px; font-size: 13px; font-variant-numeric: tabular-nums; pointer-events: none; display: none; }
   #menu .setview { display: flex; gap: 6px; align-items: center; padding: 4px 12px 8px; }
   #menu .setview input { width: 64px; font: inherit; background: #222; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 3px 5px; }
@@ -81,6 +82,7 @@
 <div id="tip"></div>
 <div id="busy"></div>
 <div id="heading"></div>
+<button id="skipbtn" title="Jump to 5 seconds before the end of the ride">Skip ›</button>
 <script type="module">
 // Amateria: made from the Tomahna page by amateria_walks/make_page.py (e-z-g-disassembly); what differs is listed there.
 // Tomahna with its walks: the node traveler (node_walk.html) for TOHO and TOHB, where a move plays the walk rendered
@@ -1878,6 +1880,9 @@ async function playOverlay(A, v) {                      // the overlay on its pa
   V[A.set] = 0; const n = here; here = null; await go(n, false, false);
   panelOv.visible = false; u.map.value = new THREE.Texture(); tex.dispose(); v.pause(); v.removeAttribute('src'); v.load(); movieOn = null; ovPhase = null;
 }
+// the long rides a Skip button jumps to 5 seconds before their end (the maintainer, 14 December 2026: MATO 6 to 7)
+const SKIPPABLE = new Set(['MATO-14006']), skipBtn = document.getElementById('skipbtn');
+skipBtn.onclick = () => { const v = mbox && mbox.phase === 'movie' && mbox.v; if (v && isFinite(v.duration)) v.currentTime = Math.max(v.currentTime, v.duration - 5); skipBtn.style.display = 'none'; };
 let mbox = null, mbT = null; const MB_T = 0.9;           // the move in and out, s; mbT (tests): the move held at that time
 function movieQuat(P) {                                  // the camera on the movie's frame: right col 0, down col 1, ahead col 2
   const z = new THREE.Vector3(-P[0][2], -P[1][2], -P[2][2]).normalize(), y = new THREE.Vector3(-P[0][1], -P[1][1], -P[2][1]);
@@ -1929,7 +1934,7 @@ async function playMovieBox(key, d, mw, dest) {
   const u = panelMov.material.uniforms; u.map.value = tex; u.feather.value = 0; u.alpha.value = 1;
   // in: the turn, the bars, the lens
   await new Promise(res => { mbox = { phase: 'in', t0: performance.now(), qView: quatOf(yaw, pitch), qFirst: movieQuat(P0), qLast: movieQuat(PN), qMovie: movieQuat(P0), aView, aMovie: 320 / fl, fishy, fovView: fov0, fovMovie, done: res }; });
-  mbox.phase = 'movie'; movieOn = { v };
+  mbox.phase = 'movie'; mbox.v = v; movieOn = { v }; if (SKIPPABLE.has(key)) skipBtn.style.display = 'block';
   await v.play().catch(() => { v.muted = true; return v.play(); }).catch(() => {});
   await new Promise(res => { if ('requestVideoFrameCallback' in v) v.requestVideoFrameCallback(() => res()); else v.addEventListener('timeupdate', res, { once: true }); setTimeout(res, 3000); });
   mwPanel(P0, fl); panelMov.visible = true;
@@ -1943,7 +1948,7 @@ async function playMovieBox(key, d, mw, dest) {
     requestAnimationFrame(step); v.onended = res; setTimeout(res, (d.dur + 8) * 1000);
   });
   // the end: the next node at the movie's last look, then out
-  mbox.qMovie = movieQuat(PN);
+  skipBtn.style.display = 'none'; mbox.qMovie = movieQuat(PN);
   if (dest) { await loadDest; await go(dest, true, false); }
   panelMov.visible = false;
   const [y1, p1] = A ? A.look : yp(PN); yaw = y1; pitch = p1;
