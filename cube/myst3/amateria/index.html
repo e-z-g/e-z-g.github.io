@@ -554,7 +554,19 @@ function walkTimes(id, n, back) {                       // ms from a walk's star
   const e = WJ[id];
   if (!e || !e.st || e.st.length !== n || !e.len) return null;
   const D = (glideOn ? e.len / (0.045 * VFPS) : Math.min(e.len / (0.045 * VFPS * speedMul), (n - 1) / (15 * speedMul))) * 1000;   // speedMul: a zip's fast-forward
-  return back ? e.st.map((x, k) => (1 - e.st[n - 1 - k]) * D) : e.st.map(x => x * D);
+  const st = e.stc || (e.stc = stCapped(e.st));
+  return back ? st.map((x, k) => (1 - st[n - 1 - k]) * D) : st.map(x => x * D);
+}
+// a frame's time is its share of the way, but no step takes over twice the median step's time (the maintainer, 17
+// December 2026: Glide sticking at the nodes). A corner's first frames often move three to five times as far as the
+// rest (H3 starts fast), and timed by distance each stayed on screen up to a quarter of a second; one corner
+// (4002-4001-1041) has a step 212 times its median, a stop of 1.2 s. The 73-frame walks have no step over 2.7 times.
+function stCapped(st) {
+  const d = st.slice(1).map((x, i) => x - st[i]), m = [...d].sort((a, b) => a - b)[d.length >> 1];
+  if (!(m > 0)) return st;
+  const c = d.map(x => Math.min(Math.max(x, 0), 2 * m)), tot = c.reduce((a, b) => a + b, 0), out = [0];
+  for (const x of c) out.push(out[out.length - 1] + x / tot);
+  return out;
 }
 let speedMul = 1, zipChain = null;                    // a zip under way: its walks still to play (see zipTo)
 function want(id) {                                    // a walk to the front of the loading queue
