@@ -640,20 +640,33 @@ async function seekFrames(blob, n, opts) {
 
 // ---- the walk on a sphere round the eye
 const wmat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false,
-  uniforms: { map: { value: null }, map2: { value: null }, mixv: { value: 0 }, mblur: { value: 0 }, yblur: { value: 0 }, fdir: { value: 1 }, nb: { value: 7 }, squash: { value: 0.35 }, gain: { value: 1 }, backBlack: { value: 0 } },
+  uniforms: { map: { value: null }, map2: { value: null }, mixv: { value: 0 }, mblur: { value: 0 }, yblur: { value: 0 }, fdir: { value: 1 }, nb: { value: 7 }, squash: { value: 0.35 }, gain: { value: 1 }, backBlack: { value: 0 },
+    flow: { value: null }, fOn: { value: 0 }, fA: { value: new THREE.Vector4() }, fB: { value: new THREE.Vector4() }, fGrid: { value: new THREE.Vector4(8, 9, 80, 1) }, fblur: { value: 0 } },
   vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D map, map2; uniform float squash, gain, backBlack, mixv, mblur, yblur, fdir, nb; varying vec3 vD;
+  fragmentShader: `uniform sampler2D map, map2, flow; uniform float squash, gain, backBlack, mixv, mblur, yblur, fdir, nb, fOn, fblur; uniform vec4 fA, fB, fGrid; varying vec3 vD;
 // two 180-degree fisheyes side by side (walk_ends.py --dual-fisheye 180 --fill-square --squash 0.35): the left looking
 // along the walk (x right, y down), the right straight back (x the walk's left)
-vec3 eye(sampler2D m, vec3 q, float side) {
+vec2 sq(vec3 q) {                                         // a direction to its place in a fisheye's square (0 to 1, y down)
   float th = acos(clamp(q.z, -1.0, 1.0)), ph = atan(q.y, q.x), r = th / 1.5707963;
   vec2 d = r * vec2(cos(ph), sin(ph));
   float s2 = 2.8284271, a = 2.0 + d.x * d.x - d.y * d.y, b = 2.0 - d.x * d.x + d.y * d.y;   // the disc to the square
   d = 0.5 * vec2(sqrt(max(a + s2 * d.x, 0.0)) - sqrt(max(a - s2 * d.x, 0.0)), sqrt(max(b + s2 * d.y, 0.0)) - sqrt(max(b - s2 * d.y, 0.0)));
   vec2 f = clamp(0.5 + 0.5 * d, 0.0, 1.0);
   float y = 2.0 * f.y - 1.0; y += squash * (sin(1.5707963 * y) - y); f.y = 0.5 + 0.5 * y;
-  f.x = (f.x + side) * 0.5;
-  return texture2D(m, vec2(f.x, 1.0 - f.y)).rgb; }
+  return f; }
+vec3 look(sampler2D m, vec2 f, float side) { f = clamp(f, 0.0, 1.0); return texture2D(m, vec2((f.x + side) * 0.5, 1.0 - f.y)).rgb; }
+vec3 eye(sampler2D m, vec3 q, float side) { return look(m, sq(q), side); }
+// Glide's optical flow (flow_interp/flow_walk.py): an atlas of fGrid.x cells across and fGrid.y down, each the flows
+// from a frame to the next (two squares) and back (two more), fGrid.z pixels a square, values 128 + flow * fGrid.w
+vec2 fl(float c, vec2 f, float side, float bw) {
+  float h = 0.5 / fGrid.z, col = mod(c, fGrid.x), row = floor(c / fGrid.x);
+  f = clamp(f, h, 1.0 - h);
+  vec2 v = texture2D(flow, vec2((col + (2.0 * bw + side + f.x) * 0.25) / fGrid.x, 1.0 - (row + f.y) / fGrid.y)).rg;
+  return (v * 255.0 - 128.0) / fGrid.w; }
+vec2 chain(vec2 f, float side, vec4 s) {                  // the flow from one shown frame to another: s.w steps from cell s.x by s.y, backward flows if s.z
+  vec2 x = f;
+  for (int i = 0; i < 6; i++) { if (float(i) >= s.w) break; x += fl(s.x + s.y * float(i), x, side, s.z); }
+  return x - f; }
 vec3 both(vec3 w) {                                       // one direction from both fisheyes, and the next frame by mixv
   float k = smoothstep(-0.0005, 0.0005, w.z);
   vec3 c = mix(eye(map, vec3(-w.x, w.y, -w.z), 1.0) * (1.0 - backBlack), eye(map, w, 0.0), k);
@@ -661,7 +674,24 @@ vec3 both(vec3 w) {                                       // one direction from 
   return c; }
 void main(){ vec3 d = normalize(vD), w = vec3(d.x, -d.y, -d.z);       // the walk's right, down, forward
   vec3 c;
-  if (mblur > 0.0 || yblur != 0.0) {                      // Glide's motion blur
+  if (fOn > 0.5) {                                        // Glide by optical flow: both frames moved to the moment shown, and blurred along their motion
+    vec3 wb = vec3(-w.x, w.y, -w.z); vec2 s0 = sq(w), s1 = sq(wb); float t = mixv;
+    vec2 A0 = chain(s0, 0.0, fA), B0 = chain(s0, 0.0, fB), A1 = chain(s1, 1.0, fA), B1 = chain(s1, 1.0, fB);   // per square: to the next frame, and from it back
+    vec2 P0 = -(1.0 - t) * t * A0 + t * t * B0, Q0 = (1.0 - t) * (1.0 - t) * A0 - t * (1.0 - t) * B0;   // the moment's flows to each frame (Super SloMo's estimate)
+    vec2 P1 = -(1.0 - t) * t * A1 + t * t * B1, Q1 = (1.0 - t) * (1.0 - t) * A1 - t * (1.0 - t) * B1;
+    vec2 V0 = 0.5 * (A0 - B0) * fblur, V1 = 0.5 * (A1 - B1) * fblur;   // the streak: the motion over the shutter
+    float n = (fblur > 0.0 || yblur != 0.0) ? nb : 1.0, j = n > 1.0 ? fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) : 0.5;
+    c = vec3(0.0);
+    for (int i = 0; i < 7; i++) {
+      if (float(i) >= n) break;
+      float u = (float(i) + j) / n - 0.5, b = yblur * u;
+      vec3 q = vec3(w.x * cos(b) + w.z * sin(b), w.y, -w.x * sin(b) + w.z * cos(b)), qb = vec3(-q.x, q.y, -q.z);
+      vec2 f0 = sq(q) + u * V0, f1 = sq(qb) + u * V1;
+      vec3 c0 = mix(look(map, f0 + P0, 0.0), look(map2, f0 + Q0, 0.0), t), c1 = mix(look(map, f1 + P1, 1.0), look(map2, f1 + Q1, 1.0), t) * (1.0 - backBlack);
+      c += mix(c1, c0, smoothstep(-0.0005, 0.0005, q.z));
+    }
+    c /= n;
+  } else if (mblur > 0.0 || yblur != 0.0) {               // Glide's motion blur
     vec3 F = vec3(0.0, 0.0, fdir), t = F - w * dot(w, F); float st = length(t); t = st > 1e-5 ? t / st : vec3(0.0);
     c = vec3(0.0); float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);   // a per-pixel offset: noise, not copies
     for (int i = 0; i < 7; i++) {
@@ -685,12 +715,30 @@ const wsphere = new THREE.Mesh(new THREE.SphereGeometry(10, 128, 64), wmat); wsp
 const setImg = (t, b) => { if (t.image && (t.iw !== b.width || t.ih !== b.height)) t.dispose(); if (t.image && t.image.close) t.image.close(); t.image = b; t.iw = b.width; t.ih = b.height; t.needsUpdate = true; };
 const newTex = () => { const t = new THREE.Texture(); t.flipY = false; t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; return t; };
 const ring = Array.from({ length: RING }, newTex), allTex = [];
+// Glide by optical flow (the maintainer, 17 December 2026, Glide's blur showed ghosts, not motion blur). For a walk or
+// corner with a flow atlas (flow_interp/flow_walk.py, walks/<id>_flow.webp, listed in walks/flow.json) the shader moves
+// the two frames on show to the moment between them and blurs each pixel along its motion. On with ?flow for now
+// (?flow=30: blur over a 30th of a second, in place of a 60th).
+const FLOW_ON = new URLSearchParams(location.search).has('flow'), FLOW_SHUTTER = (v => v ? +v : 60)(new URLSearchParams(location.search).get('flow')), FLOWB = window.AMAT_FLOW !== undefined ? window.AMAT_FLOW : MEDIA + 'walks/';
+const FLOWS = new Map(); let flowList = null;
+if (FLOW_ON) fetch(FLOWB + 'flow.json').then(r => r.ok ? r.json() : {}).then(j => { flowList = j; }, () => { flowList = {}; });
+function flowFor(id) {                                    // a walk's flow atlas once loaded, else null (its load started)
+  if (!flowList || !flowList[id]) return null;
+  let f = FLOWS.get(id);
+  if (f) { FLOWS.delete(id); FLOWS.set(id, f); return f.tex ? f : null; }   // the most recent last
+  f = { ...flowList[id], tex: null }; FLOWS.set(id, f);
+  for (const [k, g] of FLOWS) { if (FLOWS.size <= 8) break; if (g.tex) g.tex.dispose(); FLOWS.delete(k); }   // 7 MB of the GPU's memory each
+  fetch(FLOWB + id + '_flow.webp').then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
+    .then(b => createImageBitmap(b, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }))
+    .then(bm => { const t = newTex(); t.image = bm; t.needsUpdate = true; f.tex = t; f.rows = Math.ceil((f.n - 1) / f.cols); }, e => console.error('flow', id, e));
+  return null;
+}
 // a walk's frames in play order: decoded up to RING - 1 ahead of the one on show into a ring of textures (WebCodecs), or all
 // of them first (the old way)
 let ring2 = null; const ringB = () => ring2 || (ring2 = Array.from({ length: RING }, newTex));
 function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these frames (play order), all key frames
   let order = [...Array(n).keys()]; if (back) order.reverse(); if (idx) { order = idx.map(k => order[k]); n = order.length; }
-  const p = { ring: rg, n, got: [], fed: 0, out: 0, err: null, flushed: false, dec: null, lastOut: performance.now(), close() {} };
+  const p = { ring: rg, n, got: [], fed: 0, out: 0, err: null, flushed: false, dec: null, lastOut: performance.now(), close() {}, order };   // order: the file's frame for each shown
   if (src.blob) {                                        // the old way: every frame first
     p.ready = seekFrames(src.blob, n, { imageOrientation: 'flipY' }).then(bms => { order.forEach((k, i) => { const t = allTex[i] || (allTex[i] = newTex()); setImg(t, bms[k]); p.got[i] = t; }); }, e => { p.err = e; });
     p.feed = () => {}; return p;
@@ -729,6 +777,13 @@ async function move(s, from, rg) {
   keepFew(w[0]); walking.T = plan ? plan.T : null; walking.oneEach = !!(plan && plan.oneEach);
   walking.cornerNext = cr.corner; walking.ux = plan && plan.fr ? plan.fr : [0, 1];
 }
+function flowSet(w, a, b, dt) {                         // the shader's flow between the file's frames a and b, shown dt ms apart
+  const f = FLOW_ON ? flowFor(w.vid) : null, s = Math.abs(b - a), u = wmat.uniforms;
+  if (!f || !s || s > 6 || f.n !== wn(w.vid)) { u.fOn.value = 0; return; }
+  u.flow.value = f.tex; u.fGrid.value.set(f.cols, f.rows, f.size, f.scale); u.fOn.value = 1;
+  if (b > a) { u.fA.value.set(a, 1, 0, s); u.fB.value.set(b - 1, -1, 1, s); } else { u.fA.value.set(a - 1, -1, 1, s); u.fB.value.set(b, 1, 0, s); }
+  u.fblur.value = FLOW_SHUTTER > 0 ? Math.min(1.5, (1000 / FLOW_SHUTTER) / Math.max(1, dt)) : 0;   // the motion over a 60th of a second (?flow=N: 1/N s; 0 for none)
+}
 function stepWalk(now, ticks) {                           // ticks: render ticks since the last (24 fps mode), else null
   const w = walking; if (!w) return;
   const p = w.p;
@@ -738,7 +793,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
     w.t0 = now; w.tFirst = now; w.k = 0;
     if (w.quat) wsphere.quaternion.copy(w.quat); else wsphere.rotation.set(0, Math.PI - w.heading * Math.PI / 180, 0);      // the walk's ahead (its -z) along its game heading (or a close-up's hotspot)
     { const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? p.n - 1 : 0] : 1; }
-    wmat.uniforms.map.value = p.got[0]; wmat.uniforms.mixv.value = 0; wsphere.visible = true; if (cubeNow()) cubeNow().visible = false; dropFade();
+    wmat.uniforms.map.value = p.got[0]; wmat.uniforms.mixv.value = 0; wmat.uniforms.fOn.value = 0; if (FLOW_ON) flowFor(w.vid); wsphere.visible = true; if (cubeNow()) cubeNow().visible = false; dropFade();
     return;
   }
   const NN = p.n; if (ticks !== null && !w.oneEach) { w.tk = (w.tk || 0) + ticks; const f = Math.floor(w.tk * VFPS / DFPS); ticks = f - (w.tkd || 0); w.tkd = f; }   // draws counted, a walk frame every DFPS / VFPS of them
@@ -746,11 +801,11 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   if (w.T) { const e = now - w.t0; k = Math.max(0, w.k); while (k < NN - 1 && w.T[k + 1] <= e) k++; }   // frame times: by time at every draw
   if (cuT !== null && closing && closing.sphere === w.vid) k = Math.min(NN - 1, Math.round(cuT / closing.T * (NN - 1)));   // tests: the video held with the camera
   if (k > w.k && !p.got[k]) { while (k > w.k && !p.got[k]) k--; w.stalls++; p.nudge && p.nudge(); if (w.T) w.t0 = now - (w.T[Math.min(NN - 1, k + 1)] - 1); else if (ticks === null) w.t0 = now - (k + 0.999) * 1000 / VFPS; }
-  if (k !== w.k) { const before = wmat.uniforms.map.value; w.k = k; wmat.uniforms.map.value = p.got[k]; wmat.uniforms.map2.value = w.blur ? (p.got[k - 1] || before) : p.got[k]; wmat.uniforms.mixv.value = w.blur ? 0.45 : 0; p.feed(k + RING - (w.blur ? 3 : 1)); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
+  if (k !== w.k) { const before = wmat.uniforms.map.value; w.k = k; wmat.uniforms.fOn.value = 0; wmat.uniforms.map.value = p.got[k]; wmat.uniforms.map2.value = w.blur ? (p.got[k - 1] || before) : p.got[k]; wmat.uniforms.mixv.value = w.blur ? 0.45 : 0; p.feed(k + RING - (w.blur ? 3 : 1)); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
   if (glideOn && w.T && !w.blur) {                       // Glide: the frame blended into the next by the time between them
     const k1 = w.k + 1;
-    if (k1 < NN && p.got[k1]) { wmat.uniforms.map2.value = p.got[k1]; wmat.uniforms.mixv.value = Math.max(0, Math.min(1, (now - w.t0 - w.T[w.k]) / Math.max(1, w.T[k1] - w.T[w.k]))); }
-    else wmat.uniforms.mixv.value = 0;
+    if (k1 < NN && p.got[k1]) { wmat.uniforms.map2.value = p.got[k1]; wmat.uniforms.mixv.value = Math.max(0, Math.min(1, (now - w.t0 - w.T[w.k]) / Math.max(1, w.T[k1] - w.T[w.k]))); flowSet(w, p.order[w.k], p.order[k1], w.T[k1] - w.T[w.k]); }
+    else { wmat.uniforms.mixv.value = 0; wmat.uniforms.fOn.value = 0; }
   }
   if (w.k === NN - 1 && now - w.shownAt >= (w.T ? w.T[NN - 1] - w.T[NN - 2] : 1000 / (w.oneEach ? DFPS : VFPS)) - 1) {
     if (w.done) { walking = null; p.close(); w.done(); return; }
@@ -2049,7 +2104,7 @@ async function playMovieWalk(key, d, mw, dest) {
   await Promise.all([v.play().catch(() => { v.muted = true; return v.play(); }).catch(() => {}), sv.play().catch(() => {})]);
   await new Promise(res => { if ('requestVideoFrameCallback' in sv) sv.requestVideoFrameCallback(() => res()); else sv.addEventListener('timeupdate', res, { once: true }); setTimeout(res, 3000); });
   wsphere.quaternion.setFromRotationMatrix(new THREE.Matrix4().set(S[0][0], S[0][1], S[0][2], 0, S[1][0], S[1][1], S[1][2], 0, S[2][0], S[2][1], S[2][2], 0, 0, 0, 0, 1));
-  wmat.uniforms.map.value = st; wmat.uniforms.mixv.value = 0; wmat.uniforms.mblur.value = 0; wmat.uniforms.yblur.value = 0;
+  wmat.uniforms.map.value = st; wmat.uniforms.mixv.value = 0; wmat.uniforms.fOn.value = 0; wmat.uniforms.mblur.value = 0; wmat.uniforms.yblur.value = 0;
   wmat.uniforms.gain.value = 1; wmat.uniforms.backBlack.value = 0;
   wsphere.visible = true; if (cubeNow()) cubeNow().visible = false; dropFade();
   mwPanel(mw.page[0], mw.focal); panelMov.visible = true;
@@ -2507,7 +2562,7 @@ function useVersions() {
 }
 function setCmp(b) { cmpOn = b; useVersions(); }
 cmpBtn.onclick = () => { if (CMP) { setCmp(!cmpOn); localStorage.setItem('amatFrames', cmpOn ? '73' : '39'); } };
-window.nodeWalk = { set ovHold(b) { ovHold = !!b; }, ovStep: () => { ovGo++; }, get ovPhase() { return ovPhase; }, get ovShown() { return panelOv.visible; }, get V() { return { ...V }; }, set mbT(t) { mbT = t; }, get mbox() { return mbox ? mbox.phase : null; }, get cuRect() { return cuRect; }, set movieBoxed(b) { movieBoxed = !!b; }, get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, set idle(b) { idleOn = !!b; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get walkVid() { return walking ? walking.vid : null; }, set cornersOn(b) { cornersOn = !!b; route = []; }, get corners() { return Object.keys(CORN); }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { if (RIDES[here + '>' + to]) { playRide(RIDES[here + '>' + to], to); return true; } const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; }, walkFor: (a, b) => !!walkFor(a, b),
+window.nodeWalk = { set ovHold(b) { ovHold = !!b; }, ovStep: () => { ovGo++; }, get ovPhase() { return ovPhase; }, get ovShown() { return panelOv.visible; }, get V() { return { ...V }; }, set mbT(t) { mbT = t; }, get mbox() { return mbox ? mbox.phase : null; }, get cuRect() { return cuRect; }, set movieBoxed(b) { movieBoxed = !!b; }, get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, set idle(b) { idleOn = !!b; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, get flowNow() { return wmat.uniforms.fOn.value; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get walkVid() { return walking ? walking.vid : null; }, set cornersOn(b) { cornersOn = !!b; route = []; }, get corners() { return Object.keys(CORN); }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { if (RIDES[here + '>' + to]) { playRide(RIDES[here + '>' + to], to); return true; } const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; }, walkFor: (a, b) => !!walkFor(a, b),
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
