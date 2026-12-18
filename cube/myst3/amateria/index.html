@@ -553,8 +553,8 @@ function walkPlan(id, n, back, lo = 0, hi = n - 1) {   // lo, hi: play-order fra
   // keeps its times (its speed is the point, and its blur hides the beat)
   if (cap && speedMul === 1 && !glideOn) return { idx: null, T: null, oneEach: true, key: 'each' };
   const T = walkTimes(id, n, back); if (!T) return null;
-  const gap = 1000 / (cap ? DFPS : PHONE ? 20 : 30) - 2, idx = [lo];
-  for (let k = lo + 1; k < hi; k++) if (T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
+  const gap = 1000 / (cap ? DFPS : PHONE ? 20 : 30) - 2, idx = [lo], s = gsrc(id), use = k => !s || !s.part || s.req.has(back ? n - 1 - k : k);   // Glide: only the frames asked for
+  for (let k = lo + 1; k < hi; k++) if (use(k) && T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
   if (idx.length > 1 && T[hi] - T[idx[idx.length - 1]] < gap / 2) idx.pop();
   idx.push(hi);
   return { idx, T: idx.map(k => T[k] - T[lo]), key: idx.join(','), fr: [T[lo] / T[n - 1], T[hi] / T[n - 1]] };   // fr: how far along the walk the two cuts are
@@ -600,7 +600,10 @@ function prioritise(n) {                                 // the walks out of nod
 }
 function keepFew(id) {                                   // at most 16 walks kept, the longest unused dropped
   const k = used.indexOf(id); if (k >= 0) used.splice(k, 1); used.push(id);
-  while (used.length > 16) { const old = used.shift(); if (!walking || walking.vid !== old) SRC.delete(old); }
+  // never one the route still needs (17 December 2026: the walks loaded ahead looked the least used, as only a walk
+  // played counts as used, so they were dropped and fetched again, and Glide slowed for them)
+  const keep = new Set([walking && walking.vid, pre && pre.id, ...routeNeeds.flat().map(nd => nd[0]), ...route.map(r => { const w = walkFor(r.from, r.s.to); return w && w[0]; })]);
+  while (used.length > 16) { const i = used.findIndex(x => !keep.has(x)); if (i < 0) break; const old = used.splice(i, 1)[0]; SRC.delete(old); PART.delete(old); partNeed.delete(old); }
 }
 async function decodeAll(src) {                          // every frame of a short video to ImageBitmaps (the close-ups)
   const frames = [];
@@ -613,7 +616,101 @@ async function decodeAll(src) {                          // every frame of a sho
   while (frames.some(b => !b)) await new Promise(r => setTimeout(r, 5));
   return frames;
 }
+// Glide fetches only the frames it shows (the maintainer, 17 December 2026, "try all" of: Glide slowed in place of
+// stopping, only the part of each walk Glide plays, and every other frame with the flow filling in). A walk file has its
+// index (moov, about 1 KB) first and every frame a keyframe, so Glide reads the index by one range request and then the
+// frames it needs: from the corner before to the corner after (about a third of a walk between two corners), and every
+// other one of those while the next step is not yet here and a flow atlas fills the gaps. Such a walk is in PART, which
+// only Glide reads; out of Glide a walk is fetched whole, as before.
+const PART = new Map(), partNeed = new Map();          // id -> { part, config, samples [{ off, size, key, data }], req (file frames asked for), url }; id -> Set of frames to fetch
+const gsrc = id => SRC.get(id) || (glideOn ? PART.get(id) : null);
+const until = (f, ms) => new Promise(r => { const t0 = performance.now(), g = () => (f() || performance.now() - t0 > ms) ? r() : setTimeout(g, 50); g(); });
+function framesOf(id, back, lo, hi, stride) {            // play-order frames lo to hi as file frames, every stride-th and hi
+  const n = wn(id), out = [], f = k => back ? n - 1 - k : k;
+  for (let k = lo; k <= hi; k += stride) out.push(f(k));
+  if (out[out.length - 1] !== f(hi)) out.push(f(hi));
+  return out;
+}
+function playable(id, back, lo, hi) {                    // the frames asked for from lo on: the first three of them here
+  const s = gsrc(id); if (!s) return false; if (!s.part) return true;
+  const n = s.samples.length; let got = 0;
+  for (let k = lo; k <= hi && got < 3; k++) { const i = back ? n - 1 - k : k; if (!s.req.has(i)) { if (k === lo) return false; continue; } if (!s.samples[i].data) return false; got++; }
+  return got > 0;
+}
+function needReady([id, back, lo, hi]) {                // lo to hi playable: both ends here and no two frames in a row missing
+  // (the flow bridges one; frames filled in later do not slow Glide)
+  const s = gsrc(id); if (!s) return false; if (!s.part) return true;
+  const n = s.samples.length; let miss = 0;
+  for (let k = lo; k <= hi; k++) { const here = !!s.samples[back ? n - 1 - k : k].data; if (!here && (k === lo || k === hi || ++miss > 1)) return false; if (here) miss = 0; }
+  return true;
+}
+function glideEnsure(id, back, lo, hi) {                // Glide: no gap of over two frames in what it plays from lo to hi (a walk
+  // played over another stretch than the route planned, as when its corner was not yet here)
+  if (PART.has(id) && !SRC.has(id)) wantFrames(id, framesOf(id, back, lo, hi, flowList && flowList[id] ? 2 : 1));
+}
+function wantFrames(id, files) {                         // Glide: these frames of a walk or corner, to the front of the queue
+  if (SRC.has(id)) return;
+  if (!WJ[id] || !WJ[id].st) { want(id); return; }       // no frame times: played whole, so fetched whole
+  if (FLOW_ON) flowFor(id);
+  const s = PART.get(id); let need = partNeed.get(id);
+  const add = files.filter(i => !(s && (s.samples[i].data || s.fetching.has(i))) && !(need && need.has(i)));   // a frame is requested again until its bytes are here
+  if (add.length) { if (!need) partNeed.set(id, need = new Set()); for (const i of add) { need.add(i); if (s) s.req.add(i); } }
+  if (inflight.has(id) || !(need && need.size)) return;   // a fetch under way takes the new frames too
+  const q = queue.findIndex(x => x.id === id); if (q >= 0) queue.splice(q, 1); else total++;
+  queue.unshift({ id, walk: true, part: true }); loadAll();
+}
+function moovOf(ab) {                                    // a walk's decoder config and each frame's place, from its index
+  return new Promise((ok, no) => {
+    const f = MP4Box.createFile(); let done = false;
+    f.onError = e => no(new Error(String(e)));
+    f.onReady = info => {
+      done = true; const tr = info.videoTracks[0]; if (!tr) { no(new Error('no video track')); return; }
+      const trak = f.getTrackById(tr.id); let description;
+      for (const e of trak.mdia.minf.stbl.stsd.entries) { const b = e.avcC || e.hvcC; if (b) { const st = new DataStream(undefined, 0, DataStream.BIG_ENDIAN); b.write(st); description = new Uint8Array(st.buffer, 8); } }
+      ok({ config: { codec: tr.codec, codedWidth: tr.video.width, codedHeight: tr.video.height, description }, samples: trak.samples.map(x => ({ off: x.offset, size: x.size, key: x.is_sync, data: null })) });
+    };
+    ab.fileStart = 0; f.appendBuffer(ab); f.flush();
+    if (!done) no(new Error('no index in the first 64 KB'));
+  });
+}
+async function loadPart(id) {
+  await WNready;
+  const url = MEDIA + `walks/${id}_key.mp4?n=${wn(id)}&l=${(WN[id] && WN[id].length) || 0}`;
+  let s = PART.get(id);
+  if (!s) {
+    const r = await fetch(url, { headers: { Range: 'bytes=0-65535' } }); if (!r.ok) throw new Error(id + ': ' + r.status);
+    const ab = await r.arrayBuffer(); bytes += ab.byteLength;
+    if (r.status === 200) { SRC.set(id, await demux(ab)); PART.delete(id); partNeed.delete(id); return; }   // the whole file (no ranges served)
+    const h = await moovOf(ab);
+    s = { part: true, config: h.config, samples: h.samples, req: new Set(partNeed.get(id) || []), fetching: new Set(), url };
+    PART.set(id, s);
+  }
+  for (;;) {
+    const need = partNeed.get(id); partNeed.delete(id);
+    if (!need || !need.size) break;
+    const groups = [];                                   // neighboring frames in one request, in the order asked, at most 4 MB
+    for (const i of need) {
+      const x = s.samples[i], g = groups[groups.length - 1]; if (x.data) continue;
+      if (g && g.end - g.start < 4194304 && g.end === x.off) { g.end += x.size; g.ids.push(i); }
+      else if (g && g.end - g.start < 4194304 && x.off + x.size === g.start) { g.start = x.off; g.ids.push(i); }
+      else groups.push({ start: x.off, end: x.off + x.size, ids: [i] });
+      s.fetching.add(i);
+    }
+    let next = 0;
+    try { await Promise.all([0, 1, 2, 3].map(async () => {
+      while (next < groups.length) {
+        const g = groups[next++]; let r = null;
+        for (let tries = 0; tries < 3 && !(r && r.ok); tries++) { if (tries) await new Promise(ok => setTimeout(ok, 300 * tries)); r = await fetch(url, { headers: { Range: `bytes=${g.start}-${g.end - 1}` } }).catch(() => null); }   // tried three times
+        if (!r || !r.ok) throw new Error(id + ': ' + (r ? r.status : 'no answer'));
+        const ab = await r.arrayBuffer(), base = r.status === 206 ? g.start : 0; bytes += ab.byteLength;
+        for (const i of g.ids) { s.samples[i].data = new Uint8Array(ab, s.samples[i].off - base, s.samples[i].size); s.fetching.delete(i); }
+      }
+    })); } finally { s.fetching.clear(); }
+  }
+  if (s.samples.every(x => x.data)) { SRC.set(id, { config: s.config, samples: s.samples }); PART.delete(id); }   // every frame here: a whole walk
+}
 async function loadOne(item) {
+  if (item.part) { await loadPart(item.id); for (const r of waiters.get(item.id) || []) r(); waiters.delete(item.id); return; }
   const path = item.path || (item.walk ? `walks/${item.id}_key.mp4` : `closeups/${item.id}.mp4`);
   // a walk's address carries its frame count, so a walk made again (22 frames to 39) is never taken from a browser's
   // day-long copy of the old one under the same name (and its measured length, for one made again at the same count)
@@ -636,6 +733,7 @@ function loadAll() {                                     // three at a time
   while (running < 3 && queue.length) {
     running++;
     (async () => { while (queue.length) { const it = queue.shift(); inflight.add(it.id); try { await loadOne(it); keepFew(it.id); } catch (e) { console.error(e); for (const r of waiters.get(it.id) || []) r(); waiters.delete(it.id); } inflight.delete(it.id); done++;
+      if (it.part && partNeed.has(it.id) && partNeed.get(it.id).size) { queue.unshift({ id: it.id, walk: true, part: true }); total++; }   // frames requested while this fetch ended
       loadEl.textContent = `walks loaded ${done} of ${total} asked for (${Math.round(bytes / 1048576)} MB); ${WALKVIDS.length} of 156 rendered so far`;
       loadingText = queue.length || inflight.size ? 'loading the walks from here' : '';
       if (performance.now() >= statusUntil) { if (loadingText) status(loadingText); else document.getElementById('status').style.opacity = 0; } }
@@ -760,10 +858,12 @@ function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these 
     error: e => { p.err = e; } });
   p.dec.configure(src.config);
   p.feed = upto => {
-    while (p.fed < n && p.fed <= upto) { p.dec.decode(new EncodedVideoChunk({ type: 'key', timestamp: Math.round(p.fed * 1e6 / VFPS), data: src.samples[order[p.fed]].data })); p.fed++; }
+    p.upto = Math.max(p.upto || 0, upto);
+    while (p.fed < n && p.fed <= upto && src.samples[order[p.fed]].data) { p.dec.decode(new EncodedVideoChunk({ type: 'key', timestamp: Math.round(p.fed * 1e6 / VFPS), data: src.samples[order[p.fed]].data })); p.fed++; }
     if (p.fed === n && !p.flushed) { p.flushed = true; p.dec.flush().catch(() => {}); }
   };
   p.nudge = () => {                                      // a decoder holding frames back is made to give them up (every frame is a keyframe, so a flush costs nothing)
+    if (p.fed < n && p.upto >= p.fed) p.feed(p.upto);       // Glide: frames fetched since the last feed
     if (p.dec && p.fed > p.out && p.dec.decodeQueueSize === 0 && performance.now() - p.lastOut > 60 && !p.nudging) { p.nudging = true; p.dec.flush().catch(() => {}).finally(() => { p.nudging = false; p.lastOut = performance.now(); }); }
   };
   p.close = () => { p.closed = true; try { p.dec.close(); } catch (e) {} };
@@ -781,10 +881,18 @@ async function move(s, from, rg) {
   const w = walksOn ? walkFor(a, b) : null;
   if (!w) return go(b);
   busy = true;
-  if (!SRC.has(w[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; want(w[0]); await whenLoaded(w[0]); busyEl.style.display = 'none'; if (!SRC.has(w[0])) { busy = false; return go(b); } }   // a walk that would not load: the fade
+  const lo0 = cornerOut && cornerOut.from === a && cornerOut.to === b ? cornerOut.lo : 0;
+  if (glideOn && autoOn && WJ[w[0]] && WJ[w[0]].st && !SRC.has(w[0])) {   // Glide: the walk's first frames from lo0 on
+    if (!playable(w[0], w[2], lo0, wn(w[0]) - 1)) {
+      busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; glideWant(); wantFrames(w[0], framesOf(w[0], w[2], lo0, Math.min(wn(w[0]) - 1, lo0 + 4), 1));
+      await until(() => !glideOn || playable(w[0], w[2], lo0, wn(w[0]) - 1), 30000); busyEl.style.display = 'none';
+      if (!gsrc(w[0])) { busy = false; return go(b); }
+    }
+  } else if (!SRC.has(w[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; want(w[0]); await whenLoaded(w[0]); busyEl.style.display = 'none'; if (!SRC.has(w[0])) { busy = false; return go(b); } }   // a walk that would not load: the fade
   loadNode(shown(b));
-  const cr = rangeFor(a, b, w, cornerOut && cornerOut.from === a && cornerOut.to === b ? cornerOut.lo : 0); cornerOut = null;
-  const plan = walkPlan(w[0], wn(w[0]), w[2], cr.lo, cr.hi), pp = takePre(w[0], rg, w[2], plan), p = pp || player(SRC.get(w[0]), w[2], wn(w[0]), rg, plan && plan.idx);
+  const cr = rangeFor(a, b, w, lo0); cornerOut = null;
+  glideEnsure(w[0], w[2], cr.lo, cr.hi);
+  const plan = walkPlan(w[0], wn(w[0]), w[2], cr.lo, cr.hi), pp = takePre(w[0], rg, w[2], plan), p = pp || player(gsrc(w[0]), w[2], wn(w[0]), rg, plan && plan.idx);
   walking = { p, to: b, leaveShuts, heading: w[1], k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: w[0], back: w[2], prepared: !!pp, wx: w[3], wy: w[4], quat: w[5] ? quatOf(w[1], w[5]) : null };   // a climb: the sphere turned onto its pitch too
   keepFew(w[0]); walking.T = plan ? plan.T : null; walking.oneEach = !!(plan && plan.oneEach);
   walking.cornerNext = cr.corner; walking.ux = plan && plan.fr ? plan.fr : [0, 1];
@@ -823,6 +931,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   // Glide hands on the moment the last frame is wholly on show (its blend reaches it at T[NN - 1]); a last frame held
   // a frame's time more stopped the picture and the view for 50 to 70 ms at every node, then jumped (17 December 2026)
   const glideEnd = glideOn && w.T && !w.blur;
+  if (glideEnd && autoOn && w.k === NN - 1 && now - w.t0 >= w.T[NN - 1] && w.cornerNext && !playable(w.cornerNext.id, w.cornerNext.back, 0, w.cornerNext.n - 1) && now - (w.cWait || (w.cWait = now)) < 10000) { glideWant(); return; }   // the corner still loading: its first frame awaited
   if (w.k === NN - 1 && (glideEnd ? now - w.t0 >= w.T[NN - 1] : now - w.shownAt >= (w.T ? w.T[NN - 1] - w.T[NN - 2] : 1000 / (w.oneEach ? DFPS : VFPS)) - 1)) {
     if (w.done) { walking = null; p.close(); w.done(); return; }
     walking = null; p.close(); if (w.stalls) console.log('walk held', w.stalls, 'times');
@@ -1369,7 +1478,7 @@ renderer.setAnimationLoop(() => {
   const t = performance.now();
   let ticks = null;
   if (cap) { const slot = Math.floor(t * DFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
-  stepClose(t); stepWalk(t, ticks); stepDoor(t); stepWoman(); stepLoops(); stepMBox(t); showHeading();
+  stepClose(t); stepWalk(vnow(t), ticks); stepDoor(t); stepWoman(); stepLoops(); stepMBox(t); showHeading();
   if (!closing && !inClose && !mbox) look();
   if (fading) {
     const f = Math.min(1, (performance.now() - fading.t0) / 350);
@@ -1419,7 +1528,42 @@ function plan(from) {
   }
   autoWant();
 }
-function autoWant() { for (let i = route.length - 1; i >= 0; i--) { const c = i + 1 < route.length && cornerFor(route[i].from, route[i].s.to, route[i + 1].s.to); if (c) want(c.id); const w = walkFor(route[i].from, route[i].s.to); if (w) want(w[0]); } }   // the first at the front, each walk's corner after it
+let routeNeeds = [], glideAsked = 0;                                     // Glide: for each step of the route, [id, back, lo, hi] of the walk and the corners it needs
+function glideNeeds() {
+  const out = [], L = cyc.length, prevOf = x => cyc[(cyc.indexOf(x) - 1 + L) % L];
+  for (let i = 0; i < route.length; i++) {
+    const r = route[i], w = walkFor(r.from, r.s.to), step = []; out.push(step); if (!w) continue;
+    const n = wn(w[0]), prev = i ? route[i - 1].from : prevOf(r.from), nx = glideNext(r.s.to);
+    const cin = prev && cornerFor(prev, r.from, r.s.to), cout = nx && cornerFor(r.from, r.s.to, nx.to);
+    if (i === 0 && cin) step.push([cin.id, cin.back, 0, cin.n - 1]);   // the corner into the first step
+    step.push([w[0], w[2], cin && cin.nout === n ? cin.kout : 0, cout && cout.nin === n ? cout.kin : n - 1]);
+    if (cout) step.push([cout.id, cout.back, 0, cout.n - 1]);
+  }
+  return out;
+}
+function glideWant() {                                   // the route's frames asked for, the first step first
+  routeNeeds = glideNeeds();
+  const behind = !!walking && !(routeNeeds[0] || []).every(needReady);   // the next step not here while one plays: every other frame
+  for (let i = routeNeeds.length - 1; i >= 0; i--) for (const nd of [...routeNeeds[i]].reverse()) {
+    const [id, back, lo, hi] = nd; wantFrames(id, framesOf(id, back, lo, hi, behind && flowList && flowList[id] ? 2 : 1));
+  }
+}
+function glideRate() {                                   // Glide's clock: slower while the next steps are still loading
+  if (!routeNeeds.length) return 1;
+  const a = routeNeeds[0].every(needReady), b = !routeNeeds[1] || routeNeeds[1].every(needReady), t = performance.now();
+  if (!(a && b) && !queue.length && !inflight.size && t - glideAsked > 500) { glideAsked = t; glideWant(); }   // frames lost to a failed fetch: requested again
+  return a ? (b ? 1 : 0.8) : 0.5;
+}
+// Glide's clock (the maintainer, 17 December 2026): the walks are timed by it, and it runs at half speed while the next
+// step is still loading, so Glide slows in place of stopping at a node. Out of Glide it runs at the real rate.
+let vClock = null, vReal = null, vRate = 1;
+function vnow(real = performance.now()) {
+  if (vClock === null) { vClock = vReal = real; return real; }
+  const dt = Math.max(0, Math.min(100, real - vReal)); vReal = Math.max(vReal, real);
+  vRate += ((glideOn && autoOn ? glideRate() : 1) - vRate) * Math.min(1, dt / 500);
+  return vClock += dt * vRate;
+}
+function autoWant() { if (glideOn && cyc) { glideWant(); return; } for (let i = route.length - 1; i >= 0; i--) { const c = i + 1 < route.length && cornerFor(route[i].from, route[i].s.to, route[i + 1].s.to); if (c) want(c.id); const w = walkFor(route[i].from, route[i].s.to); if (w) want(w[0]); } }   // the first at the front, each walk's corner after it
 autoPrio = () => { if (zipChain) { zipWant(); return true; } if (!autoOn) return false; autoWant(); return true; };   // the node's other walks not fetched meanwhile
 function takeStep(from) {                                // the route's first step from node from, the route kept LOOK long
   plan(from); const r = route.shift(); if (!r) return null;
@@ -1433,20 +1577,20 @@ function prepNext() {
   const w = walking;
   if (!w || w.t0 === null || !w.p.ring) return;
   let nw, plan;
-  if (w.cornerNext) { const c = w.cornerNext; nw = [c.id, c.h, c.back]; plan = walkPlan(c.id, c.n, c.back); }   // a glide corner next
+  if (w.cornerNext) { const c = w.cornerNext; nw = [c.id, c.h, c.back]; glideEnsure(c.id, c.back, 0, c.n - 1); plan = walkPlan(c.id, c.n, c.back); }   // a glide corner next
   else {
     const nx = zipChain ? zipChain[0] : autoOn ? route[0] : null;   // a zip's next walk, or auto-walk's
     if (!nx || nx.from !== w.to) return;
-    nw = walkFor(nx.from, nx.s.to); if (!nw || !SRC.has(nw[0])) return;
-    const cr = rangeFor(nx.from, nx.s.to, nw, w.corner ? w.corner.kout : 0); plan = walkPlan(nw[0], wn(nw[0]), nw[2], cr.lo, cr.hi);
+    nw = walkFor(nx.from, nx.s.to); if (!nw || !gsrc(nw[0])) return;
+    const cr = rangeFor(nx.from, nx.s.to, nw, w.corner ? w.corner.kout : 0); glideEnsure(nw[0], nw[2], cr.lo, cr.hi); plan = walkPlan(nw[0], wn(nw[0]), nw[2], cr.lo, cr.hi);
   }
-  if (!SRC.has(nw[0])) return;
+  if (!gsrc(nw[0])) return;
   const rg = w.p.ring === ring ? ringB() : ring;
   if (pre && !(pre.id === nw[0] && pre.rg === rg && pre.back === nw[2])) { pre.p.close(); pre = null; }
   const key = plan ? plan.key : '';
   if (pre && pre.key !== key) { pre.p.close(); pre = null; }
   if (pre) return;
-  pre = { id: nw[0], rg, back: nw[2], key, p: player(SRC.get(nw[0]), nw[2], wn(nw[0]), rg, plan && plan.idx) };
+  pre = { id: nw[0], rg, back: nw[2], key, p: player(gsrc(nw[0]), nw[2], wn(nw[0]), rg, plan && plan.idx) };
 }
 takePre = (id, rg, back, plan) => {                            // move(): the player made ahead, if it is this walk's; any other one stopped
   const q = pre; pre = null; if (!q) return null;
@@ -1479,7 +1623,7 @@ async function launch(s, from, L, rg) {                  // step s's walk starte
   const back = seen.has(s.to); seen.add(s.to);
   plan(s.to); const nx = route.length ? route[0].s : null;
   status(`auto-walk: ${num(s.to)}${back ? ' (back)' : ''} · ${seen.size} nodes seen`, 2500);
-  L.next = nx && nx.to; L.ahead = route.map(r => { const w = walkFor(r.from, r.s.to); return w && SRC.has(w[0]) ? 1 : 0; }).join('');
+  L.next = nx && nx.to; L.ahead = route.map(r => { const w = walkFor(r.from, r.s.to); return w && gsrc(w[0]) ? 1 : 0; }).join('');
   L.moveAt = Math.round(performance.now()); await move(s, from, rg); L.walking = Math.round(performance.now()); L.pre = !!(walking && walking.prepared);
   if (nx && walking && walking.to === s.to) swing(walking, nx.rects[0][1], aim(nx), !freeLook && !glideOn);
 }
@@ -1492,7 +1636,7 @@ function autoHandoff(w) {
   if (w.cornerNext) return cornerHandoff(w);
   plan(b); if (!route.length) return false;
   const s = route[0].s, nw = walkFor(b, s.to);
-  if (!nw || !SRC.has(nw[0])) return false;
+  if (!nw || !(SRC.has(nw[0]) || (glideOn && playable(nw[0], nw[2], w.corner ? w.corner.kout : 0, wn(nw[0]) - 1)))) return false;
   takeStep(b); seen.add(b); walking = null; w.p.close();
   const L = { t: Math.round(performance.now()), from: b, to: s.to, dy: 0, handoff: true }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
   if (w.corner) { L.corner = w.corner.id; cornerOut = { from: b, to: s.to, lo: w.corner.kout }; autoWant(); }   // out of a corner: the node already set, the walk out from the corner's last frame
@@ -1512,16 +1656,18 @@ function rangeFor(a, b, w, lo) {                        // the frames of walk w 
   const n = wn(w[0]); let hi = n - 1, corner = null;
   if (glideOn && cornersOn) {
     const r = route.find(r => r.from === b), c = r && cornerFor(a, b, r.s.to), nw = r && walkFor(b, r.s.to);
-    if (c && c.nin === n && SRC.has(c.id) && nw && SRC.has(nw[0]) && c.kin > lo + 1) { hi = c.kin; corner = c; }
+    const ps = PART.get(w[0]), committed = !!ps && !SRC.has(w[0]) && !!c && !ps.req.has(w[2] ? n - 2 - c.kin : c.kin + 1);   // Glide fetched this walk only to the corner
+    if (c && c.nin === n && nw && ((gsrc(c.id) && gsrc(nw[0])) || committed) && c.kin > lo + 1) { hi = c.kin; corner = c; }
   }
   return { lo: glideOn && cornersOn ? lo : 0, hi, corner };
 }
 function cornerHandoff(w) {                              // the walk in at its corner frame: the corner clip in its place
-  const c = w.cornerNext, b = w.to; if (!SRC.has(c.id)) return false;
+  const c = w.cornerNext, b = w.to; if (!playable(c.id, c.back, 0, c.n - 1)) return false;
   seen.add(b); walking = null; w.p.close();
+  glideEnsure(c.id, c.back, 0, c.n - 1);
   const rg = w.p.ring === ring ? ringB() : ring, plan = walkPlan(c.id, c.n, c.back), pp = takePre(c.id, rg, c.back, plan);
   const L = { t: Math.round(performance.now()), from: w.vid, to: b, dy: 0, handoff: true, corner: c.id }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
-  walking = { p: pp || player(SRC.get(c.id), c.back, c.n, rg, plan && plan.idx), to: b, leaveShuts: false, heading: c.h, k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: c.id, back: c.back, prepared: !!pp,
+  walking = { p: pp || player(gsrc(c.id), c.back, c.n, rg, plan && plan.idx), to: b, leaveShuts: false, heading: c.h, k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: c.id, back: c.back, prepared: !!pp,
     quat: c.p ? quatOf(c.h, c.p) : null, corner: c, ux: [c.fin, 1 + c.fout] };
   walking.T = plan ? plan.T : null; keepFew(c.id);
   go(b, true, false).then(() => { if (walking && cubeNow()) cubeNow().visible = false; autoWant(); });
@@ -1534,8 +1680,8 @@ function swing(w, h, p, steer = true) {              // the view eased round to 
     if (!autoOn && speedMul === 1) return;
     if (walking !== w) { if (!walking && steer) { yaw = y0 + dy; pitch = p; } return; }
     if (w.t0 !== null && w.k >= 0) {                     // the frame shown, and the way to the next once it is decoded
-      const N = w.p.n - 1, frac = w.k < N && w.p.got[w.k + 1] ? Math.min(1, (performance.now() - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0;
-      const t = w.T ? Math.min(1, Math.max(0, (performance.now() - w.t0) / w.T[N])) : Math.min(1, (w.k + frac) / N), e = t * t * (3 - 2 * t); if (steer) { yaw = y0 + dy * e; pitch = p0 + (p - p0) * e; }
+      const N = w.p.n - 1, frac = w.k < N && w.p.got[w.k + 1] ? Math.min(1, (vnow() - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0;
+      const t = w.T ? Math.min(1, Math.max(0, (vnow() - w.t0) / w.T[N])) : Math.min(1, (w.k + frac) / N), e = t * t * (3 - 2 * t); if (steer) { yaw = y0 + dy * e; pitch = p0 + (p - p0) * e; }
       prepNext();
     }
     requestAnimationFrame(f);
@@ -1676,7 +1822,7 @@ function glideView(now) {                                // the view along the l
   glidePrevY = ty; roll = bankF;
   yaw = ty + glideOff; pitch = Math.max(-89, Math.min(89, tp + glideOffP)); glideLast = { yaw, pitch };
 }
-{ const f = () => { glideView(performance.now()); requestAnimationFrame(f); }; requestAnimationFrame(f); }
+{ const f = () => { glideView(vnow()); requestAnimationFrame(f); }; requestAnimationFrame(f); }
 function setGlide(b) {
   if (b) {
     if (!here) return; cyc = findLoop(here);
@@ -2581,7 +2727,7 @@ function useVersions() {
 }
 function setCmp(b) { cmpOn = b; useVersions(); }
 cmpBtn.onclick = () => { if (CMP) { setCmp(!cmpOn); localStorage.setItem('amatFrames', cmpOn ? '73' : '39'); } };
-window.nodeWalk = { set ovHold(b) { ovHold = !!b; }, ovStep: () => { ovGo++; }, get ovPhase() { return ovPhase; }, get ovShown() { return panelOv.visible; }, get V() { return { ...V }; }, set mbT(t) { mbT = t; }, get mbox() { return mbox ? mbox.phase : null; }, get cuRect() { return cuRect; }, set movieBoxed(b) { movieBoxed = !!b; }, get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, set idle(b) { idleOn = !!b; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, get flowNow() { return wmat.uniforms.fOn.value; }, get glideState() { return [glideU, yaw, pitch, roll]; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get walkVid() { return walking ? walking.vid : null; }, set cornersOn(b) { cornersOn = !!b; route = []; }, get corners() { return Object.keys(CORN); }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { if (RIDES[here + '>' + to]) { playRide(RIDES[here + '>' + to], to); return true; } const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; }, walkFor: (a, b) => !!walkFor(a, b),
+window.nodeWalk = { set ovHold(b) { ovHold = !!b; }, ovStep: () => { ovGo++; }, get ovPhase() { return ovPhase; }, get ovShown() { return panelOv.visible; }, get V() { return { ...V }; }, set mbT(t) { mbT = t; }, get mbox() { return mbox ? mbox.phase : null; }, get cuRect() { return cuRect; }, set movieBoxed(b) { movieBoxed = !!b; }, get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, set idle(b) { idleOn = !!b; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, get flowNow() { return wmat.uniforms.fOn.value; }, get glideState() { return [glideU, yaw, pitch, roll]; }, get walkOrder() { return walking && walking.p && walking.p.order ? [...walking.p.order] : null; }, get glideNeedsNow() { return routeNeeds.map(st => st.map(([id, back, lo, hi]) => { const s = gsrc(id); if (!s) return [id, 'none']; if (!s.part) return [id, 'whole']; const n = s.samples.length, miss = [], req = []; for (let k = lo; k <= hi; k++) { const i = back ? n - 1 - k : k; if (s.req.has(i)) { req.push(i); if (!s.samples[i].data) miss.push(i); } } return [id, lo, hi, req.length, miss.slice(0, 6), s.fetching.size, partNeed.has(id) ? partNeed.get(id).size : 0]; })); }, get loadState() { return [bytes, +vRate.toFixed(3), queue.length, inflight.size, glideOn && autoOn ? glideRate() : 1, vReal, performance.now()]; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get walkVid() { return walking ? walking.vid : null; }, set cornersOn(b) { cornersOn = !!b; route = []; }, get corners() { return Object.keys(CORN); }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { if (RIDES[here + '>' + to]) { playRide(RIDES[here + '>' + to], to); return true; } const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; }, walkFor: (a, b) => !!walkFor(a, b),
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
