@@ -1522,7 +1522,7 @@ function drawMap() {
 
 let cap = false, lastSlot = -1;                          // 24 fps: the view drawn at the walks' rate (an experiment)
 renderer.setAnimationLoop((tx, xrFrame) => {
-  const t = performance.now();
+  const t = performance.now(); if (xrFrame) vrLog.frame(t);
   let ticks = null;
   if (xrFrame) vrFollow(xrFrame);
   if (cap && !renderer.xr.isPresenting) { const slot = Math.floor(t * DFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
@@ -1541,6 +1541,15 @@ renderer.setAnimationLoop((tx, xrFrame) => {
 // was, and moved each frame to put the head back at the middle of the spheres (leaning would otherwise move the eyes off
 // it and bend the room). A controller's trigger turns Glide on and off.
 const vrV = new THREE.Vector3();
+// a record of each VR session, shown on leaving it and kept in window.vrLast (18 December 2026: the page stopped
+// answering in VR on the Rift, and came back on Leave VR): the start's steps, frames drawn, the time between them
+const vrLog = { reset() { this.t0 = performance.now(); this.steps = []; this.gaps = []; this.last = null; this.errs = []; },
+  step(x) { this.steps.push(`${x} ${Math.round(performance.now() - this.t0)} ms`); console.log('VR:', x); },
+  frame(t) { if (this.last !== null) this.gaps.push(t - this.last); else this.step('first frame'); this.last = t; },
+  sum() { const g = [...this.gaps].sort((a, b) => a - b), q = f => g.length ? g[Math.min(g.length - 1, Math.floor(f * g.length))].toFixed(0) : '-';
+    return `VR: ${this.steps.join(', ')}; ${g.length + (this.last === null ? 0 : 1)} frames, between them median ${q(0.5)} ms, 99% ${q(0.99)} ms, longest ${q(1)} ms` + (this.errs.length ? '; errors: ' + this.errs.join(' | ') : ''); } };
+vrLog.reset();
+addEventListener('error', e => { if (renderer.xr.isPresenting) vrLog.errs.push(e.message); });
 function vrFollow(f) {
   const pose = f.getViewerPose(renderer.xr.getReferenceSpace()); if (!pose) return;
   const q = pose.transform.position; vrV.set(q.x, q.y, q.z).applyQuaternion(rig.quaternion).negate(); rig.position.copy(vrV);
@@ -1552,11 +1561,18 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
   b.onclick = async () => {
     if (renderer.xr.isPresenting) { renderer.xr.getSession().end(); return; }
     const d = new THREE.Vector3(); camera.getWorldDirection(d); rig.rotation.set(0, Math.atan2(-d.x, -d.z), 0);
+    vrLog.reset();
     const sess = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local'] }).catch(e => { status('VR would not start: ' + e.message, 4000); return null; });
     if (!sess) return;
+    vrLog.step('session');
+    try { await renderer.getContext().makeXRCompatible(); } catch (e) { vrLog.errs.push('makeXRCompatible: ' + e.message); }
+    vrLog.step('xr-compatible');
     sess.addEventListener('select', () => setGlide(!glideOn));
-    sess.addEventListener('end', () => { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); b.textContent = 'Enter VR'; });
-    await renderer.xr.setSession(sess); b.textContent = 'Leave VR';
+    sess.addEventListener('visibilitychange', () => vrLog.step('visibility ' + sess.visibilityState));
+    sess.addEventListener('end', () => { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); b.textContent = 'Enter VR';
+      vrLog.step('end'); window.vrLast = vrLog.sum(); console.log(window.vrLast); status(window.vrLast, 60000); });
+    try { await renderer.xr.setSession(sess); } catch (e) { vrLog.errs.push('setSession: ' + e.message); }
+    vrLog.step('ready'); b.textContent = 'Leave VR';
   };
 }).catch(() => {});
 let autoOn = false, autoTimer = 0, autoMoving = false; const seen = new Set();
