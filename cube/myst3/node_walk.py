@@ -138,7 +138,7 @@ def main():
                     counts['walks'] += 1
                 else:
                     counts['other'] += 1
-                keep.append({'kind': kind, 'op': op, 'args': args, 'to': to, 'cond': s['cond'], 'rects': s['rects']})
+                keep.append({'kind': kind, 'op': op, 'args': args, 'to': to, 'cond': s['cond'], 'rects': s['rects'], 'cursor': s['cursor']})
                 if frame:
                     keep[-1]['frame'] = frame
             out[name] = keep

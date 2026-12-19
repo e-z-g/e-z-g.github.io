@@ -289,6 +289,10 @@ function hits(ray, rect) {                       // rayIntersectsRect, the ray f
   const q = ray.clone().multiplyScalar(t).sub(tl), a = q.dot(top), b = q.dot(left);
   return a >= 0 && a <= top.dot(top) && b >= 0 && b <= left.dot(left);
 }
+// what a click on hotspot s does (the desktop's click, and the trigger in VR)
+function spotGo(s) {
+  if (s && s.to && RIDES[here + '>' + s.to]) playRide(RIDES[here + '>' + s.to], s.to); else if (s && s.to) move(s); else if (s && s.frame) closeup(s); else if (s && s.kind === 'movie' && DOORS[s.args[1]]) openDoor(s); else if (s && s.kind === 'movie') playMovie(s);
+}
 function spotAt(n, ray) {
   if (!ray) return null;
   const r = sv(ray);
@@ -1371,8 +1375,7 @@ const up = e => {
   if (down && !down.moved && ptr.size === 0 && VW.mode !== 'nodes') vwTap(e.clientX, e.clientY);   // the cloud views: a tap centres on the point under it
   else if (down && !down.moved && ptr.size === 0 && inClose) cuLeave();
   else if (down && !down.moved && ptr.size === 0 && here && !busy && !inClose) {
-    const s = spotAt(here, rayAt(e.clientX, e.clientY));
-    if (s && s.to && RIDES[here + '>' + s.to]) playRide(RIDES[here + '>' + s.to], s.to); else if (s && s.to) move(s); else if (s && s.frame) closeup(s); else if (s && s.kind === 'movie' && DOORS[s.args[1]]) openDoor(s); else if (s && s.kind === 'movie') playMovie(s);
+    spotGo(spotAt(here, rayAt(e.clientX, e.clientY)));
   }
   if (ptr.size === 0) down = null;
 };
@@ -1576,7 +1579,7 @@ function vrStick(frame, dt) {                            // the thumbstick's up 
   let x = 0; for (const src of frame.session.inputSources) { const g = src.gamepad; if (g && g.axes.length >= 4 && Math.abs(g.axes[2]) > 0.3) x = g.axes[2]; }
   if (x) { vrHandTilt += x * 90 * dt; for (const side in vrHand) vrHand[side].m.children[0].rotation.x = -vrHandTilt * Math.PI / 180; vrTiltAt = performance.now(); }
   else if (vrTiltAt && performance.now() - vrTiltAt > 600 && vrHandTilt !== vrTiltSaid) {
-    vrTiltSaid = vrHandTilt; vrTiltAt = 0; try { localStorage.setItem('amatVrHandTilt', vrHandTilt.toFixed(0)); } catch (e) {} vrLog.step(`hand tilt ${vrHandTilt.toFixed(0)} deg`);
+    vrTiltSaid = vrHandTilt; vrTiltAt = 0; try { localStorage.setItem('amatVrHandTilt75', vrHandTilt.toFixed(0)); } catch (e) {} vrLog.step(`hand tilt ${vrHandTilt.toFixed(0)} deg`);
   }
   for (const src of frame.session.inputSources) { const g = src.gamepad; if (g && g.axes.length >= 4 && Math.abs(g.axes[3]) > 0.2) y = g.axes[3]; }
   if (y) { vrH = Math.min(4, Math.max(0.5, vrH - y * 0.4 * dt)); vrMat.uniforms.h.value = vrH; vrHStick = performance.now(); }
@@ -1631,13 +1634,13 @@ const vrMinF = (L, r) => vrMaxF(L, r, true);
 // controller's grip pose, in the rig, as the camera is. (three's controller grips connect only through an
 // inputsourceschange after setSession; the Rift's controllers were already there while the cursors loaded, and no
 // hand showed.)
-// the hand's tilt about the controller's x axis, degrees (60 first; the maintainer: "tilt the hands 90 deg forward or
-// almost as much to make angle more natural"), ?handtilt= to try others
+// the hand's tilt about the controller's x axis, degrees (60 first, then 150 at the maintainer's "tilt the hands 90 deg
+// forward or almost as much", then 75 at "Try 75 deg default for the hands"), ?handtilt= to try others
 // and the thumbstick's left and right turn it, 90 degrees a second (kept in localStorage)
-let vrHandTilt = +(new URLSearchParams(location.search).get('handtilt') ?? localStorage.getItem('amatVrHandTilt') ?? 150), vrTiltAt = 0, vrTiltSaid = vrHandTilt;
+let vrHandTilt = +(new URLSearchParams(location.search).get('handtilt') ?? localStorage.getItem('amatVrHandTilt75') ?? 75), vrTiltAt = 0, vrTiltSaid = vrHandTilt;
 const vrHandT = {}, vrHand = {};                         // cursor number -> texture; 'left' / 'right' -> { m, mat }
 function vrHandsLoad() {
-  for (const k of [1000, 1001, 1002]) if (!(k in vrHandT)) {
+  for (const k of [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1011]) if (!(k in vrHandT)) {
     vrHandT[k] = null;
     new THREE.TextureLoader().load(`cursors/cursor_${k}.png`, t => {
       t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.colorSpace = THREE.SRGBColorSpace; vrHandT[k] = t;
@@ -1646,7 +1649,7 @@ function vrHandsLoad() {
 }
 function vrHandOf(side) {
   if (!vrHand[side]) {
-    const mat = new THREE.MeshBasicMaterial({ transparent: true, alphaTest: 0.5, side: THREE.DoubleSide });
+    const mat = new THREE.MeshBasicMaterial({ transparent: true, alphaTest: 0.2, side: THREE.DoubleSide, depthWrite: false });
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.16), mat);
     plane.rotation.x = -vrHandTilt * Math.PI / 180; plane.position.set(0, 0.02, -0.04); if (side === 'left') plane.scale.x = -1;
     const m = new THREE.Group(); m.add(plane); m.matrixAutoUpdate = false; m.visible = false; rig.add(m);
@@ -1654,16 +1657,36 @@ function vrHandOf(side) {
   }
   return vrHand[side];
 }
-function vrHandsPose(f) {                                // each controller's hand at its grip: the trigger a fist, the grip open
-  const ref = renderer.xr.getReferenceSpace(), seen = new Set();
+// Pointing (the maintainer, 19 December 2026: "When the hand hovers over the hotspot could it be capable of going
+// that direction when button pushed?", then, of a dot marking the aim, "I'd prefer the cursor changing"). Each
+// hand's pointing ray (targetRaySpace), taken into the world through the rig, meets a sphere VR_AIM m around the eye;
+// the direction to that point is a click's ray for spotAt. Over a hotspot the hand is the game's own cursor for it
+// (walk.json's cursor, the script's cursor number; ScummVM's cursor table gives its bitmap: 0 pointing, 1 open, 5
+// magnifier, 7 the zip's bolt); elsewhere a faded open hand; the grip closes it. The trigger over a hotspot does what
+// a click does there, except a close-up, which VR does not draw.
+const VR_AIM = 3, vrAimO = new THREE.Vector3(), vrAimD = new THREE.Vector3(), vrAimM = new THREE.Matrix4();
+const CURSOR_BMP = [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1000, 1001, 1011, 1000];   // engines/myst3/cursor.cpp
+function vrHandsPose(f) {
+  const ref = renderer.xr.getReferenceSpace(), seen = new Set(); rig.updateMatrixWorld(true);
   for (const src of f.session.inputSources) {
     if (!src.gripSpace || !(src.handedness === 'left' || src.handedness === 'right')) continue;
     const pose = f.getPose(src.gripSpace, ref); if (!pose) continue;
     const h = vrHandOf(src.handedness), gp = src.gamepad; seen.add(src.handedness);
     h.m.matrix.fromArray(pose.transform.matrix); h.m.matrixWorldNeedsUpdate = true;
-    const k = gp && gp.buttons[0] && gp.buttons[0].value > 0.5 ? 1002 : gp && gp.buttons[1] && gp.buttons[1].value > 0.5 ? 1001 : 1000;
-    const t = vrHandT[k] || vrHandT[1000]; if (t && h.mat.map !== t) { h.mat.map = t; h.mat.needsUpdate = true; }
-    h.m.visible = !!t;
+    const trig = gp && gp.buttons[0], grip = !!(gp && gp.buttons[1] && gp.buttons[1].value > 0.5), pressed = !!(trig && trig.value > 0.5);
+    const rp = src.targetRaySpace && f.getPose(src.targetRaySpace, ref); let spot = null;
+    if (rp && !grip) {
+      vrAimM.fromArray(rp.transform.matrix).premultiply(rig.matrixWorld);
+      vrAimO.setFromMatrixPosition(vrAimM); vrAimD.set(0, 0, -1).transformDirection(vrAimM);
+      const bq = vrAimO.dot(vrAimD), c = vrAimO.lengthSq() - VR_AIM * VR_AIM, tt = -bq + Math.sqrt(Math.max(0, bq * bq - c));
+      const dir = vrAimO.clone().addScaledVector(vrAimD, tt).normalize();
+      spot = here && !busy && !wsphere.visible ? spotAt(here, dir) : null; if (spot && spot.frame) spot = null;
+    }
+    const k = grip ? 1002 : spot ? CURSOR_BMP[spot.cursor] || 1000 : 1001;
+    const t = vrHandT[k] || vrHandT[1001]; if (t && h.mat.map !== t) { h.mat.map = t; h.mat.needsUpdate = true; }
+    h.mat.opacity = spot || grip ? 1 : 0.45; h.m.visible = !!t;
+    if (pressed && !h.was && spot) { vrLog.step(`trigger: ${spot.to || spot.kind}`); spotGo(spot); }
+    h.was = pressed;
   }
   for (const side in vrHand) if (!seen.has(side)) vrHand[side].m.visible = false;
 }
