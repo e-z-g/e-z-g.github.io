@@ -1613,37 +1613,41 @@ const vrMinF = (L, r) => vrMaxF(L, r, true);
 // hilarious"). The cursors are the game's GLOB 1000 (pointing), 1001 (open) and 1002 (grabbing), bitmaps in
 // M3Data/RSRC.m3r with pure green transparent (ScummVM's engines/myst3/cursor.cpp), as cursors/cursor_<n>.png. Each
 // is 16 px drawn 16 cm long, pixels kept, lying along the controller with the finger forward and tipped toward the
-// eye, mirrored in the left hand: the trigger closes it, the grip opens it. The grips are children of the rig, as the
-// camera is, made before the session is handed to three.js, which connects them.
-let vrHandsDone = false; const vrHandL = [];
-async function vrHands() {
-  if (vrHandsDone) return; vrHandsDone = true;
-  const T = {};
-  for (const k of [1000, 1001, 1002]) {
-    const t = await new Promise(res => new THREE.TextureLoader().load(`cursors/cursor_${k}.png`, res, undefined, () => res(null)));
-    if (t) { t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.colorSpace = THREE.SRGBColorSpace; }
-    T[k] = t;
-  }
-  if (!T[1000]) { vrLog.step('no hand cursors'); return; }
-  for (const i of [0, 1]) {
-    const g = renderer.xr.getControllerGrip(i);
-    const mat = new THREE.MeshBasicMaterial({ map: T[1000], transparent: true, alphaTest: 0.5, side: THREE.DoubleSide });
-    const hand = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.16), mat);
-    hand.rotation.x = -Math.PI / 3; hand.position.set(0, 0.02, -0.04); hand.visible = false; g.add(hand); rig.add(g);
-    g.addEventListener('connected', e => {
-      g.userData.src = e.data; hand.visible = true; hand.scale.x = e.data.handedness === 'left' ? -1 : 1;
-      vrLog.step(`controller ${i}: ${e.data.handedness}`);
+// eye, mirrored in the left hand: the trigger closes it, the grip opens it. Each frame the hand is put at its
+// controller's grip pose, in the rig, as the camera is. (three's controller grips connect only through an
+// inputsourceschange after setSession; the Rift's controllers were already there while the cursors loaded, and no
+// hand showed.)
+const vrHandT = {}, vrHand = {};                         // cursor number -> texture; 'left' / 'right' -> { m, mat }
+function vrHandsLoad() {
+  for (const k of [1000, 1001, 1002]) if (!(k in vrHandT)) {
+    vrHandT[k] = null;
+    new THREE.TextureLoader().load(`cursors/cursor_${k}.png`, t => {
+      t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.colorSpace = THREE.SRGBColorSpace; vrHandT[k] = t;
     });
-    g.addEventListener('disconnected', () => { g.userData.src = null; hand.visible = false; });
-    vrHandL.push({ g, mat, T });
   }
 }
-function vrHandsPose() {                                 // the cursor each hand shows: the trigger a fist, the grip open
-  for (const { g, mat, T } of vrHandL) {
-    const gp = g.userData.src && g.userData.src.gamepad; if (!gp) continue;
-    const k = gp.buttons[0] && gp.buttons[0].value > 0.5 ? 1002 : gp.buttons[1] && gp.buttons[1].value > 0.5 ? 1001 : 1000;
-    if (T[k] && mat.map !== T[k]) mat.map = T[k];
+function vrHandOf(side) {
+  if (!vrHand[side]) {
+    const mat = new THREE.MeshBasicMaterial({ transparent: true, alphaTest: 0.5, side: THREE.DoubleSide });
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.16), mat);
+    plane.rotation.x = -Math.PI / 3; plane.position.set(0, 0.02, -0.04); if (side === 'left') plane.scale.x = -1;
+    const m = new THREE.Group(); m.add(plane); m.matrixAutoUpdate = false; m.visible = false; rig.add(m);
+    vrHand[side] = { m, mat }; vrLog.step(`hand ${side}`);
   }
+  return vrHand[side];
+}
+function vrHandsPose(f) {                                // each controller's hand at its grip: the trigger a fist, the grip open
+  const ref = renderer.xr.getReferenceSpace(), seen = new Set();
+  for (const src of f.session.inputSources) {
+    if (!src.gripSpace || !(src.handedness === 'left' || src.handedness === 'right')) continue;
+    const pose = f.getPose(src.gripSpace, ref); if (!pose) continue;
+    const h = vrHandOf(src.handedness), gp = src.gamepad; seen.add(src.handedness);
+    h.m.matrix.fromArray(pose.transform.matrix); h.m.matrixWorldNeedsUpdate = true;
+    const k = gp && gp.buttons[0] && gp.buttons[0].value > 0.5 ? 1002 : gp && gp.buttons[1] && gp.buttons[1].value > 0.5 ? 1001 : 1000;
+    const t = vrHandT[k] || vrHandT[1000]; if (t && h.mat.map !== t) { h.mat.map = t; h.mat.needsUpdate = true; }
+    h.m.visible = !!t;
+  }
+  for (const side in vrHand) if (!seen.has(side)) vrHand[side].m.visible = false;
 }
 async function vrDepthLoad(n) {
   vrDepth.set(n, null);
@@ -1682,7 +1686,7 @@ function vrDraw() {
   if (at && !vrDepth.has(at)) vrDepthLoad(at);
   const m = at ? vrDepth.get(at) : null;
   for (const [n, o] of vrDepth) if (o) o.visible = o === m;
-  vrMesh.visible = !m; vrDMat.uniforms.k.value = vrH / 1.6; vrHandsPose();
+  vrMesh.visible = !m; vrDMat.uniforms.k.value = vrH / 1.6;
   renderer.render(vrScene, camera);
 }
 // a record of each VR session, shown on leaving it and kept in window.vrLast (18 December 2026: the page stopped
@@ -1703,10 +1707,11 @@ function vrFollow(f) {
   vrV.set(vrC.x, vrC.y, vrC.z).multiplyScalar(rig.scale.x).applyQuaternion(rig.quaternion).negate(); rig.position.copy(vrV);
   if (!vrH) { vrH = vrHSaid = vrFloorH(); vrMat.uniforms.h.value = vrH; vrLog.step(`floor ${vrH.toFixed(2)} m (${(vrH / 0.3048).toFixed(1)} ft) below the eye; the headset ${vrFloor ? 'measures the eye ' + q.y.toFixed(2) + ' m above the real floor' : 'gives no floor'}`); }
   const tn = performance.now(); vrStick(f, vrTPrev ? Math.min(0.1, (tn - vrTPrev) / 1000) : 0); vrTPrev = tn;
+  vrHandsPose(f);
 }
 if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
   if (!ok) return;
-  const b = document.getElementById('vrbtn'); b.style.display = '';
+  const b = document.getElementById('vrbtn'); b.style.display = ''; vrHandsLoad();
   renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local');
   b.onclick = async () => {
     if (renderer.xr.isPresenting) { renderer.xr.getSession().end(); return; }
@@ -1733,7 +1738,6 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     sess.addEventListener('visibilitychange', () => vrLog.step('visibility ' + sess.visibilityState));
     sess.addEventListener('end', () => { if (glideBefore && !glideOn) setGlide(true); scene.add(rig); rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); rig.scale.setScalar(1); camera.far = camera.userData.far || 100; camera.updateProjectionMatrix(); b.textContent = 'Enter VR';
       vrLog.step('end'); window.vrLast = vrLog.sum(); console.log(window.vrLast); status(window.vrLast, 60000); });
-    await vrHands();
     try { await renderer.xr.setSession(sess); } catch (e) { vrLog.errs.push('setSession: ' + e.message); }
     vrLog.step('ready'); b.textContent = 'Leave VR';
   };
