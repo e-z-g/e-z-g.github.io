@@ -1608,22 +1608,42 @@ function vrMaxF(L, r, min) {                             // the largest (or smal
   return B;
 }
 const vrMinF = (L, r) => vrMaxF(L, r, true);
-// The Touch controllers drawn in the hands (the maintainer, 19 December 2026: "Would be nice to be able to see my hands
-// in the space too"; the CV1 tracks no fingers, so WebXR gives the controllers, not hands). three's
-// XRControllerModelFactory fetches each controller's model from the WebXR input profiles; the grips are children of
-// the rig, as the camera is, and are made before the session is handed to three.js, which connects them.
-let vrHandsDone = false;
+// The controllers drawn as Myst III's own hand cursors (the maintainer, 19 December 2026: "Would be nice to be able to
+// see my hands in the space too", then "Can you make the controllers into the built in hand cursors it will look
+// hilarious"). The cursors are the game's GLOB 1000 (pointing), 1001 (open) and 1002 (grabbing), bitmaps in
+// M3Data/RSRC.m3r with pure green transparent (ScummVM's engines/myst3/cursor.cpp), as cursors/cursor_<n>.png. Each
+// is 16 px drawn 16 cm long, pixels kept, lying along the controller with the finger forward and tipped toward the
+// eye, mirrored in the left hand: the trigger closes it, the grip opens it. The grips are children of the rig, as the
+// camera is, made before the session is handed to three.js, which connects them.
+let vrHandsDone = false; const vrHandL = [];
 async function vrHands() {
   if (vrHandsDone) return; vrHandsDone = true;
-  try {
-    const { XRControllerModelFactory } = await import('three/addons/webxr/XRControllerModelFactory.js');
-    const f = new XRControllerModelFactory();
-    vrScene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 2.5)); const dl = new THREE.DirectionalLight(0xffffff, 1.5); dl.position.set(1, 2, 1); vrScene.add(dl);
-    for (const i of [0, 1]) {
-      const g = renderer.xr.getControllerGrip(i); g.add(f.createControllerModel(g)); rig.add(g);
-      g.addEventListener('connected', e => vrLog.step(`controller ${i}: ${e.data.handedness}, ${(e.data.profiles || []).join(' ')}`));
-    }
-  } catch (e) { vrLog.step('controllers failed: ' + e.message); }
+  const T = {};
+  for (const k of [1000, 1001, 1002]) {
+    const t = await new Promise(res => new THREE.TextureLoader().load(`cursors/cursor_${k}.png`, res, undefined, () => res(null)));
+    if (t) { t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.colorSpace = THREE.SRGBColorSpace; }
+    T[k] = t;
+  }
+  if (!T[1000]) { vrLog.step('no hand cursors'); return; }
+  for (const i of [0, 1]) {
+    const g = renderer.xr.getControllerGrip(i);
+    const mat = new THREE.MeshBasicMaterial({ map: T[1000], transparent: true, alphaTest: 0.5, side: THREE.DoubleSide });
+    const hand = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.16), mat);
+    hand.rotation.x = -Math.PI / 3; hand.position.set(0, 0.02, -0.04); hand.visible = false; g.add(hand); rig.add(g);
+    g.addEventListener('connected', e => {
+      g.userData.src = e.data; hand.visible = true; hand.scale.x = e.data.handedness === 'left' ? -1 : 1;
+      vrLog.step(`controller ${i}: ${e.data.handedness}`);
+    });
+    g.addEventListener('disconnected', () => { g.userData.src = null; hand.visible = false; });
+    vrHandL.push({ g, mat, T });
+  }
+}
+function vrHandsPose() {                                 // the cursor each hand shows: the trigger a fist, the grip open
+  for (const { g, mat, T } of vrHandL) {
+    const gp = g.userData.src && g.userData.src.gamepad; if (!gp) continue;
+    const k = gp.buttons[0] && gp.buttons[0].value > 0.5 ? 1002 : gp.buttons[1] && gp.buttons[1].value > 0.5 ? 1001 : 1000;
+    if (T[k] && mat.map !== T[k]) mat.map = T[k];
+  }
 }
 async function vrDepthLoad(n) {
   vrDepth.set(n, null);
@@ -1662,7 +1682,7 @@ function vrDraw() {
   if (at && !vrDepth.has(at)) vrDepthLoad(at);
   const m = at ? vrDepth.get(at) : null;
   for (const [n, o] of vrDepth) if (o) o.visible = o === m;
-  vrMesh.visible = !m; vrDMat.uniforms.k.value = vrH / 1.6;
+  vrMesh.visible = !m; vrDMat.uniforms.k.value = vrH / 1.6; vrHandsPose();
   renderer.render(vrScene, camera);
 }
 // a record of each VR session, shown on leaving it and kept in window.vrLast (18 December 2026: the page stopped
