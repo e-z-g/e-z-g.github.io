@@ -55,6 +55,7 @@
   <button id="walkbtn" title="Play the rendered walks and close-ups, or jump as the node traveler does">Walks: on</button>
   <button id="autobtn" title="Walk on by itself along the rendered walks: each step to a node not yet stood at, back the shortest way only when none is next">Auto-walk: off</button>
   <button id="glidebtn" title="Glide round the longest loop of rendered walks through here, without stopping, the view turning smoothly ahead of each turn">Glide: off</button>
+  <button id="vrbtn" style="display:none" title="The view in a VR headset through WebXR (an Oculus Rift through Chrome or Edge on Windows): look round with your head; a controller's trigger turns Glide on and off">Enter VR</button>
   <button id="cornerbtn" title="While gliding, take each node's corner as its own rendered clip (where one is made) in place of the walk to the node and the walk out of it" style="display:none">Corners: on</button>
   <button id="lookbtn" title="Guided: auto-walk turns the view to each next walk, and a movie turns it to where it plays and follows a ride. Free: the view stays where you drag it, a movie playing where it lies in the room">Camera: free</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
@@ -154,6 +155,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.01, 100);
+const rig = new THREE.Group(); scene.add(rig); rig.add(camera);   // the camera's parent, still except in VR (turned to the view, and following the head)
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); if (typeof fov === 'number') fov = Math.min(fov, fovMax()); });
 
 // the node frame: x right, y up, -z face 1; face k's pixel (s, t) looks along DIRS[k] (moge_depth.py's)
@@ -456,6 +458,7 @@ const fishMat = new THREE.ShaderMaterial({
 const fishScene = new THREE.Scene(), fishCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 fishScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), fishMat));
 function render() {
+  if (renderer.xr.isPresenting) { renderer.render(scene, camera); return; }   // VR: the plain view for each eye, no lens or box
   if (VW.mode !== 'nodes' && vwDraw()) return;
   sizeLabels();
   if (cuRect) {                                          // a close-up: the view drawn into its box, black round it
@@ -1518,10 +1521,11 @@ function drawMap() {
 }
 
 let cap = false, lastSlot = -1;                          // 24 fps: the view drawn at the walks' rate (an experiment)
-renderer.setAnimationLoop(() => {
+renderer.setAnimationLoop((tx, xrFrame) => {
   const t = performance.now();
   let ticks = null;
-  if (cap) { const slot = Math.floor(t * DFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
+  if (xrFrame) vrFollow(xrFrame);
+  if (cap && !renderer.xr.isPresenting) { const slot = Math.floor(t * DFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
   stepClose(t); stepWalk(vnow(t), ticks); stepDoor(t); stepWoman(); stepLoops(); stepMBox(t); showHeading();
   if (!closing && !inClose && !mbox) look();
   if (fading) {
@@ -1531,6 +1535,30 @@ renderer.setAnimationLoop(() => {
   }
   render(); drawMap();
 });
+// ---- VR (the maintainer, 18 December 2026: "can we put this on the Rift? My CV1"): WebXR's immersive-vr session, the
+// view a sphere round the head as on the screen. The head turns the view, so the view's own turning (the drag, Glide's
+// steering) waits until VR ends. The rig is turned once to the heading on show as VR starts, so the view stays where it
+// was, and moved each frame to put the head back at the middle of the spheres (leaning would otherwise move the eyes off
+// it and bend the room). A controller's trigger turns Glide on and off.
+const vrV = new THREE.Vector3();
+function vrFollow(f) {
+  const pose = f.getViewerPose(renderer.xr.getReferenceSpace()); if (!pose) return;
+  const q = pose.transform.position; vrV.set(q.x, q.y, q.z).applyQuaternion(rig.quaternion).negate(); rig.position.copy(vrV);
+}
+if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+  if (!ok) return;
+  const b = document.getElementById('vrbtn'); b.style.display = '';
+  renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local');
+  b.onclick = async () => {
+    if (renderer.xr.isPresenting) { renderer.xr.getSession().end(); return; }
+    const d = new THREE.Vector3(); camera.getWorldDirection(d); rig.rotation.set(0, Math.atan2(-d.x, -d.z), 0);
+    const sess = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local'] }).catch(e => { status('VR would not start: ' + e.message, 4000); return null; });
+    if (!sess) return;
+    sess.addEventListener('select', () => setGlide(!glideOn));
+    sess.addEventListener('end', () => { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); b.textContent = 'Enter VR'; });
+    await renderer.xr.setSession(sess); b.textContent = 'Leave VR';
+  };
+}).catch(() => {});
 let autoOn = false, autoTimer = 0, autoMoving = false; const seen = new Set();
 // (the maintainer, 30 November 2026: free look during auto-walk as an option; start with the walk nearest the way
 // faced) freeLook: the view left to the hand, no turn on the spot or swing; startYaw: the view's heading when auto-walk
