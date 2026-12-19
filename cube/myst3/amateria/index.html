@@ -1544,7 +1544,7 @@ renderer.setAnimationLoop((tx, xrFrame) => {
 // steering) waits until VR ends. The rig is turned once to the heading on show as VR starts, so the view stays where it
 // was, and moved each frame to put the head back at the middle of the spheres (leaning would otherwise move the eyes off
 // it and bend the room). A controller's trigger turns Glide on and off.
-const vrV = new THREE.Vector3(); let vrFloor = false, vrTPrev = 0;
+const vrV = new THREE.Vector3(); let vrFloor = false, vrTPrev = 0, vrC = null;
 // The scale in VR (the maintainer, 18 December 2026: everything "far bigger/closer than it should", then, with both
 // eyes given one view at the sky's distance, "I still feel like a midget"). The view is drawn into the cube (cubeCam,
 // as for the fisheye) and that shown on a grounded sphere: below the horizon on a floor at the eye's measured height
@@ -1573,7 +1573,81 @@ function vrStick(frame, dt) {                            // the thumbstick's up 
     vrLog.step(`floor set ${vrH.toFixed(2)} m (${(vrH / 0.3048).toFixed(1)} ft)`);
   }
 }
-function vrDraw() { cubeCam.update(renderer, scene); renderer.render(vrScene, camera); }
+// Depth at the nodes in VR (the maintainer, 19 December 2026: "Can you put depth maps in at nodes"). Each node's depth
+// (mv3d/pc/amat_node_depth.py: Depth Anything 3 on the faces of 8 neighbouring nodes at once, posed by the model)
+// is a 513 x 257 grid of directions, R and G the high and low bytes of q = (ln d - ln 0.1) / ln 1e4 * 65535, d in
+// metres with the median distance down 1.6 m. At a node the cube's picture is drawn on that grid pushed out to each
+// distance, scaled with the floor setting (vrH / 1.6); during a walk, and where a node has no depth, on the bowl.
+// The depth comes from the page's folder (depth/) on localhost, else from MEDIA, or ?depth=URL; ?depth=off for none.
+const DQ = new URLSearchParams(location.search).get('depth');
+const DEPTH = DQ === 'off' ? null : DQ ? (DQ.endsWith('/') ? DQ : DQ + '/') : location.hostname === 'localhost' ? 'depth/' : MEDIA + 'depth/';
+const DW = 512, DH = 256, vrDepth = new Map();          // node -> the mesh, or null when it has no depth
+const vrDGeo = (() => {                                  // the grid: unit directions, triangles between them
+  const g = new THREE.BufferGeometry(), dir = new Float32Array((DW + 1) * (DH + 1) * 3), ix = [];
+  for (let j = 0; j <= DH; j++) for (let i = 0; i <= DW; i++) {
+    const lon = 2 * Math.PI * i / DW, lat = Math.PI / 2 - Math.PI * j / DH, o = 3 * (j * (DW + 1) + i);
+    dir[o] = Math.sin(lon) * Math.cos(lat); dir[o + 1] = Math.sin(lat); dir[o + 2] = -Math.cos(lon) * Math.cos(lat);
+  }
+  for (let j = 0; j < DH; j++) for (let i = 0; i < DW; i++) { const a = j * (DW + 1) + i, b = a + 1, c = a + DW + 1, d = c + 1; ix.push(a, c, b, b, c, d); }
+  g.setAttribute('position', new THREE.BufferAttribute(dir, 3)); g.setIndex(ix); return g;
+})();
+const vrDMat = new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { env: { value: cubeRT.texture }, k: { value: 1 } },
+  vertexShader: 'attribute float dist; uniform float k; varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position * dist * k, 1.0); }',
+  fragmentShader: 'uniform samplerCube env; varying vec3 vD; void main(){ gl_FragColor = textureCube(env, normalize(vD));\n#include <colorspace_fragment>\n}' });
+const VQ = new URLSearchParams(location.search);
+const VR_THIN = +(VQ.get('dthin') ?? 2), VR_TEAR = +(VQ.get('dtear') || 1.25), VR_BACK = +(VQ.get('dback') ?? 8);
+function vrMaxF(L, r, min) {                             // the largest (or smallest) over a square of 2r + 1 grid steps, round in longitude
+  if (!r) return L;
+  const W1 = DW + 1, H1 = DH + 1, A = new Float32Array(L.length), B = new Float32Array(L.length), f = min ? Math.min : Math.max;
+  for (let j = 0; j < H1; j++) for (let i = 0; i < W1; i++) {
+    let v = L[j * W1 + i]; for (let k = -r; k <= r; k++) { const ii = ((i + k) % DW + DW) % DW; v = f(v, L[j * W1 + ii]); } A[j * W1 + i] = v;
+  }
+  for (let j = 0; j < H1; j++) for (let i = 0; i < W1; i++) {
+    let v = A[j * W1 + i]; for (let k = -r; k <= r; k++) { const jj = Math.min(DH, Math.max(0, j + k)); v = f(v, A[jj * W1 + i]); } B[j * W1 + i] = v;
+  }
+  return B;
+}
+const vrMinF = (L, r) => vrMaxF(L, r, true);
+async function vrDepthLoad(n) {
+  vrDepth.set(n, null);
+  try {
+    const r = await fetch(DEPTH + num(n) + '.png'); if (!r.ok) { vrLog.step(`no depth for ${n}`); return; }
+    const bm = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    const cv = new OffscreenCanvas(bm.width, bm.height), cx = cv.getContext('2d'); cx.drawImage(bm, 0, 0);
+    const px = cx.getImageData(0, 0, bm.width, bm.height).data, N = (DW + 1) * (DH + 1), dist = new Float32Array(N);
+    if (bm.width !== DW + 1 || bm.height !== DH + 1) { vrLog.step(`depth for ${n} is ${bm.width} x ${bm.height}`); return; }
+    const L = new Float32Array(N);                       // ln of the distance
+    for (let i = 0; i < N; i++) L[i] = Math.log(0.1) + (px[4 * i] * 256 + px[4 * i + 1]) / 65535 * Math.log(1e4);
+    // (the maintainer, 19 December 2026: "ropes creating giant cliffs behind them ruins the illusion very quickly")
+    // Near things narrower than about 2 VR_THIN + 1 grid steps (ropes, rails) take the depth behind them: a closing of
+    // the distance, its largest over the square then the smallest. The front sheet is torn where a triangle's distances
+    // differ by over VR_TEAR times; behind it a back sheet, each point the farthest within VR_BACK steps (8), fills the tears. ?dthin=, ?dtear=, ?dback= to try others.
+    const front = vrMinF(vrMaxF(L, VR_THIN), VR_THIN), back = vrMaxF(front, VR_BACK), lim = Math.log(VR_TEAR), ix = [];
+    for (let j = 0; j < DH; j++) for (let i = 0; i < DW; i++) {
+      const a = j * (DW + 1) + i, b = a + 1, c = a + DW + 1, d = c + 1;
+      for (const [p, q, r] of [[a, c, b], [b, c, d]]) {
+        const lo = Math.min(front[p], front[q], front[r]), hi = Math.max(front[p], front[q], front[r]);
+        if (hi - lo <= lim) ix.push(p, q, r);
+      }
+    }
+    const sheet = (Ld, index) => {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', vrDGeo.attributes.position); g.setIndex(index);
+      const D = new Float32Array(N); for (let i = 0; i < N; i++) D[i] = Math.exp(Ld[i]); g.setAttribute('dist', new THREE.BufferAttribute(D, 1));
+      const m = new THREE.Mesh(g, vrDMat); m.frustumCulled = false; return m;
+    };
+    const m = new THREE.Group(); m.add(sheet(front, ix), sheet(back, vrDGeo.index)); m.visible = false; vrScene.add(m); vrDepth.set(n, m);
+    vrLog.step(`depth for ${n} (${(100 - ix.length / 6 / DW / DH * 100).toFixed(1)}% torn)`);
+  } catch (e) { vrLog.step(`depth for ${n} failed: ${e.message}`); }
+}
+function vrDraw() {
+  cubeCam.update(renderer, scene);
+  const at = !wsphere.visible && here && DEPTH ? here : null;
+  if (at && !vrDepth.has(at)) vrDepthLoad(at);
+  const m = at ? vrDepth.get(at) : null;
+  for (const [n, o] of vrDepth) if (o) o.visible = o === m;
+  vrMesh.visible = !m; vrDMat.uniforms.k.value = vrH / 1.6;
+  renderer.render(vrScene, camera);
+}
 // a record of each VR session, shown on leaving it and kept in window.vrLast (18 December 2026: the page stopped
 // answering in VR on the Rift, and came back on Leave VR): the start's steps, frames drawn, the time between them
 const vrLog = { reset() { this.t0 = performance.now(); this.steps = []; this.gaps = []; this.last = null; this.errs = []; },
@@ -1585,7 +1659,11 @@ vrLog.reset();
 addEventListener('error', e => { if (renderer.xr.isPresenting) vrLog.errs.push(e.message); });
 function vrFollow(f) {
   const pose = f.getViewerPose(renderer.xr.getReferenceSpace()); if (!pose) return;
-  const q = pose.transform.position; vrV.set(q.x, q.y, q.z).multiplyScalar(rig.scale.x).applyQuaternion(rig.quaternion).negate(); rig.position.copy(vrV);
+  const q = pose.transform.position;
+  // the eye at the centre when VR starts, then free to move (leaning shows the nodes' depth), back at the centre when
+  // it strays over 0.6 m
+  if (!vrC || Math.hypot(q.x - vrC.x, q.y - vrC.y, q.z - vrC.z) > 0.6) vrC = { x: q.x, y: q.y, z: q.z };
+  vrV.set(vrC.x, vrC.y, vrC.z).multiplyScalar(rig.scale.x).applyQuaternion(rig.quaternion).negate(); rig.position.copy(vrV);
   if (!vrH) { vrH = vrHSaid = vrFloorH(); vrMat.uniforms.h.value = vrH; vrLog.step(`floor ${vrH.toFixed(2)} m (${(vrH / 0.3048).toFixed(1)} ft) below the eye; the headset ${vrFloor ? 'measures the eye ' + q.y.toFixed(2) + ' m above the real floor' : 'gives no floor'}`); }
   const tn = performance.now(); vrStick(f, vrTPrev ? Math.min(0.1, (tn - vrTPrev) / 1000) : 0); vrTPrev = tn;
 }
@@ -1596,12 +1674,15 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
   b.onclick = async () => {
     if (renderer.xr.isPresenting) { renderer.xr.getSession().end(); return; }
     const d = new THREE.Vector3(); camera.getWorldDirection(d); rig.rotation.set(0, Math.atan2(-d.x, -d.z), 0);
-    vrLog.reset(); rig.scale.setScalar(VR_K); camera.userData.far = camera.far; camera.far = Math.max(camera.far, 100 / VR_K); camera.updateProjectionMatrix();
+    vrLog.reset(); rig.scale.setScalar(VR_K); camera.userData.far = camera.far; camera.far = Math.max(camera.far, 3000 / VR_K); camera.updateProjectionMatrix();
     const sess = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local', 'local-floor'] }).catch(e => { status('VR would not start: ' + e.message, 4000); return null; });
     if (!sess) return;
     vrLog.step('session');
     vrFloor = !sess.enabledFeatures || sess.enabledFeatures.includes('local-floor'); renderer.xr.setReferenceSpaceType(vrFloor ? 'local-floor' : 'local');
-    vrLog.step(vrFloor ? 'local-floor' : 'local'); vrH = 0; vrTPrev = 0; vrScene.add(rig);
+    vrLog.step(vrFloor ? 'local-floor' : 'local'); vrH = 0; vrTPrev = 0; vrC = null; vrScene.add(rig);
+    // Glide off in VR (the maintainer, 19 December 2026: the walks at their own pace look fine in the headset, Glide's
+    // slowed, blended frames blurry and jumpy). The trigger still turns it on, and leaving VR puts back the setting.
+    const glideBefore = glideOn; if (glideOn) setGlide(false);
     // the XRWebGLLayer path, as the immersive-web samples (which ran on the Rift) take, unless ?xrlayers=1: with the
     // WebXR Layers path three.js stopped the page for 36 s and drew no frame (18 December 2026)
     const layers = typeof XRWebGLBinding !== 'undefined' && 'createProjectionLayer' in XRWebGLBinding.prototype;
@@ -1613,7 +1694,7 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     vrLog.step('xr-compatible');
     sess.addEventListener('select', () => setGlide(!glideOn));
     sess.addEventListener('visibilitychange', () => vrLog.step('visibility ' + sess.visibilityState));
-    sess.addEventListener('end', () => { scene.add(rig); rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); rig.scale.setScalar(1); camera.far = camera.userData.far || 100; camera.updateProjectionMatrix(); b.textContent = 'Enter VR';
+    sess.addEventListener('end', () => { if (glideBefore && !glideOn) setGlide(true); scene.add(rig); rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); rig.scale.setScalar(1); camera.far = camera.userData.far || 100; camera.updateProjectionMatrix(); b.textContent = 'Enter VR';
       vrLog.step('end'); window.vrLast = vrLog.sum(); console.log(window.vrLast); status(window.vrLast, 60000); });
     try { await renderer.xr.setSession(sess); } catch (e) { vrLog.errs.push('setSession: ' + e.message); }
     vrLog.step('ready'); b.textContent = 'Leave VR';
