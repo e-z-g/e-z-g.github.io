@@ -1718,7 +1718,7 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     vrFloor = !sess.enabledFeatures || sess.enabledFeatures.includes('local-floor'); renderer.xr.setReferenceSpaceType(vrFloor ? 'local-floor' : 'local');
     vrLog.step(vrFloor ? 'local-floor' : 'local'); vrH = 0; vrTPrev = 0; vrC = null; vrScene.add(rig);
     // Glide off in VR (the maintainer, 19 December 2026: the walks at their own pace look fine in the headset, Glide's
-    // slowed, blended frames blurry and jumpy). The trigger still turns it on, and leaving VR puts back the setting.
+    // slowed, blended frames blurry and jumpy). Leaving VR puts back the setting.
     const glideBefore = glideOn; if (glideOn) setGlide(false);
     // the XRWebGLLayer path, as the immersive-web samples (which ran on the Rift) take, unless ?xrlayers=1: with the
     // WebXR Layers path three.js stopped the page for 36 s and drew no frame (18 December 2026)
@@ -1729,7 +1729,7 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
       sess.requestAnimationFrame = cb => raf((tt, f) => { if (!seen) { seen = true; vrLog.step('xr raf'); } cb(tt, f); }); }
     try { await renderer.getContext().makeXRCompatible(); } catch (e) { vrLog.errs.push('makeXRCompatible: ' + e.message); }
     vrLog.step('xr-compatible');
-    sess.addEventListener('select', () => setGlide(!glideOn));
+    // (the trigger turned Glide on and off until the hand cursors, where it closes the hand: Glide stays off in VR)
     sess.addEventListener('visibilitychange', () => vrLog.step('visibility ' + sess.visibilityState));
     sess.addEventListener('end', () => { if (glideBefore && !glideOn) setGlide(true); scene.add(rig); rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); rig.scale.setScalar(1); camera.far = camera.userData.far || 100; camera.updateProjectionMatrix(); b.textContent = 'Enter VR';
       vrLog.step('end'); window.vrLast = vrLog.sum(); console.log(window.vrLast); status(window.vrLast, 60000); });
