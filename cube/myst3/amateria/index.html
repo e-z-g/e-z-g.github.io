@@ -543,6 +543,14 @@ let soundOn = true;
 // the close-ups made as 360 moves (doors/sphere_<id>.mp4); their tracked versions are no longer loaded
 const SPHERE = {};
 let queue = [], total = 0, done = 0, bytes = 0, running = 0; const inflight = new Set(), used = [];
+// the download rate Glide plans by: bytes of frames fetched by range in the last 6 s (the maintainer, 18 December
+// 2026: on a slower connection Glide loaded for a long time, then cut to the next node, over and over)
+const rateLog = [];
+function netRate() {                                     // bytes a second, null before 1 MB has come
+  const t = performance.now(); while (rateLog.length && t - rateLog[0][0] > 6000) rateLog.shift();
+  if (!rateLog.length) return null; const b = rateLog.reduce((s, x) => s + x[1], 0); if (b < 1048576) return null;
+  return b / Math.max(1, (t - Math.min(rateLog[0][0], rateLog[0][2])) / 1000);
+}
 // the frames a walk shows (the maintainer, 30 November 2026: pausing at every node again once every frame was kept and
 // timed: a short walk went through its 39 frames of 2560x1280 in under a second, more than a device decodes and puts on
 // the card): no more than the view draws, DFPS a second when capped, else 30, chosen evenly by their times; only those
@@ -644,6 +652,27 @@ function needReady([id, back, lo, hi]) {                // lo to hi playable: bo
   for (let k = lo; k <= hi; k++) { const here = !!s.samples[back ? n - 1 - k : k].data; if (!here && (k === lo || k === hi || ++miss > 1)) return false; if (here) miss = 0; }
   return true;
 }
+// Glide's start rule (18 December 2026): a walk or corner starts once what it still lacks of the frames asked for will
+// come, at the measured rate, in well under the time it plays (about 28 frames a second); until then Glide waits at the
+// node with the share loaded shown, in place of starting, holding on missing frames, and cutting to the next node.
+function stepLack(needs) {                               // [bytes still missing, bytes in all] of the frames asked for, null before a header
+  let miss = 0, all = 0;
+  for (const [id, back, lo, hi] of needs) {
+    if (SRC.has(id)) continue;
+    const s = PART.get(id); if (!s) return null;
+    const n = s.samples.length;
+    for (let k = lo; k <= hi; k++) { const i = back ? n - 1 - k : k; if (!s.req.has(i)) continue; all += s.samples[i].size; if (!s.samples[i].data) miss += s.samples[i].size; }
+  }
+  return [miss, all];
+}
+function stepGo(needs) {
+  if (needs.every(needReady)) return true;
+  if (!needs.every(nd => playable(...nd))) return false;
+  const l = stepLack(needs); if (!l) return false; if (!l[0]) return true;
+  const r = netRate(); if (!r) return false;
+  return l[0] / r < 0.7 * needs.reduce((s, [, , lo, hi]) => s + hi - lo + 1, 0) / 28;
+}
+function stepShare(needs) { const l = stepLack(needs); return l && l[1] ? 1 - l[0] / l[1] : 0; }
 function glideEnsure(id, back, lo, hi) {                // Glide: no gap of over two frames in what it plays from lo to hi (a walk
   // played over another stretch than the route planned, as when its corner was not yet here)
   if (PART.has(id) && !SRC.has(id)) wantFrames(id, framesOf(id, back, lo, hi, flowList && flowList[id] ? 2 : 1));
@@ -688,21 +717,23 @@ async function loadPart(id) {
   for (;;) {
     const need = partNeed.get(id); partNeed.delete(id);
     if (!need || !need.size) break;
-    const groups = [];                                   // neighboring frames in one request, in the order asked, at most 4 MB
+    // neighboring frames in one request, in the order asked, at most 1 MB: a request's frames are usable only once all
+    // its bytes are here, and with 4 MB a slow connection waited 19 s for a walk's first frames (18 December 2026)
+    const groups = [], GMAX = 1048576;
     for (const i of need) {
       const x = s.samples[i], g = groups[groups.length - 1]; if (x.data) continue;
-      if (g && g.end - g.start < 4194304 && g.end === x.off) { g.end += x.size; g.ids.push(i); }
-      else if (g && g.end - g.start < 4194304 && x.off + x.size === g.start) { g.start = x.off; g.ids.push(i); }
+      if (g && g.end - g.start < GMAX && g.end === x.off) { g.end += x.size; g.ids.push(i); }
+      else if (g && g.end - g.start < GMAX && x.off + x.size === g.start) { g.start = x.off; g.ids.push(i); }
       else groups.push({ start: x.off, end: x.off + x.size, ids: [i] });
       s.fetching.add(i);
     }
     let next = 0;
-    try { await Promise.all([0, 1, 2, 3].map(async () => {
+    try { await Promise.all([0, 1, 2].map(async () => {
       while (next < groups.length) {
-        const g = groups[next++]; let r = null;
+        const g = groups[next++]; let r = null; const t0 = performance.now();
         for (let tries = 0; tries < 3 && !(r && r.ok); tries++) { if (tries) await new Promise(ok => setTimeout(ok, 300 * tries)); r = await fetch(url, { headers: { Range: `bytes=${g.start}-${g.end - 1}` } }).catch(() => null); }   // tried three times
         if (!r || !r.ok) throw new Error(id + ': ' + (r ? r.status : 'no answer'));
-        const ab = await r.arrayBuffer(), base = r.status === 206 ? g.start : 0; bytes += ab.byteLength;
+        const ab = await r.arrayBuffer(), base = r.status === 206 ? g.start : 0; bytes += ab.byteLength; rateLog.push([performance.now(), ab.byteLength, t0]);
         for (const i of g.ids) { s.samples[i].data = new Uint8Array(ab, s.samples[i].off - base, s.samples[i].size); s.fetching.delete(i); }
       }
     })); } finally { s.fetching.clear(); }
@@ -729,10 +760,13 @@ async function loadOne(item) {
   else CU.set(item.id, src.blob ? await seekFrames(src.blob, null, null) : await decodeAll(src));
   for (const r of waiters.get(item.id) || []) r(); waiters.delete(item.id);
 }
-function loadAll() {                                     // three at a time
-  while (running < 3 && queue.length) {
+// three at a time, but one in Glide on a connection under 6 MB a second (about 50 Mbit/s), so the frames of the step
+// ahead come first with the whole connection (on a fast one, one at a time held the walk playing behind the next)
+const loadLimit = () => { try { const r = netRate(); return glideOn && autoOn && r !== null && r < 6e6 ? 1 : 3; } catch (e) { return 3; } };   // (3 before Glide's flags are declared)
+function loadAll() {
+  while (running < loadLimit() && queue.length) {
     running++;
-    (async () => { while (queue.length) { const it = queue.shift(); inflight.add(it.id); try { await loadOne(it); keepFew(it.id); } catch (e) { console.error(e); for (const r of waiters.get(it.id) || []) r(); waiters.delete(it.id); } inflight.delete(it.id); done++;
+    (async () => { while (queue.length && running <= loadLimit()) { const it = queue.shift(); inflight.add(it.id); try { await loadOne(it); keepFew(it.id); } catch (e) { console.error(e); for (const r of waiters.get(it.id) || []) r(); waiters.delete(it.id); } inflight.delete(it.id); done++;
       if (it.part && partNeed.has(it.id) && partNeed.get(it.id).size) { queue.unshift({ id: it.id, walk: true, part: true }); total++; }   // frames requested while this fetch ended
       loadEl.textContent = `walks loaded ${done} of ${total} asked for (${Math.round(bytes / 1048576)} MB); ${WALKVIDS.length} of 156 rendered so far`;
       loadingText = queue.length || inflight.size ? 'loading the walks from here' : '';
@@ -883,9 +917,10 @@ async function move(s, from, rg) {
   busy = true;
   const lo0 = cornerOut && cornerOut.from === a && cornerOut.to === b ? cornerOut.lo : 0;
   if (glideOn && autoOn && WJ[w[0]] && WJ[w[0]].st && !SRC.has(w[0])) {   // Glide: the walk's first frames from lo0 on
-    if (!playable(w[0], w[2], lo0, wn(w[0]) - 1)) {
-      busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; glideWant(); wantFrames(w[0], framesOf(w[0], w[2], lo0, Math.min(wn(w[0]) - 1, lo0 + 4), 1));
-      await until(() => !glideOn || playable(w[0], w[2], lo0, wn(w[0]) - 1), 30000); busyEl.style.display = 'none';
+    const nd = [[w[0], w[2], lo0, wn(w[0]) - 1]];
+    if (!stepGo(nd)) {
+      busyEl.style.display = 'block'; busyEl.textContent = 'loading the walk ahead…'; glideWant(); wantFrames(w[0], framesOf(w[0], w[2], lo0, Math.min(wn(w[0]) - 1, lo0 + 4), 1));
+      await until(() => { busyEl.textContent = `loading the walk ahead… ${Math.round(100 * stepShare(nd))}%`; return !glideOn || stepGo(nd); }, 120000); busyEl.style.display = 'none';
       if (!gsrc(w[0])) { busy = false; return go(b); }
     }
   } else if (!SRC.has(w[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; want(w[0]); await whenLoaded(w[0]); busyEl.style.display = 'none'; if (!SRC.has(w[0])) { busy = false; return go(b); } }   // a walk that would not load: the fade
@@ -931,7 +966,9 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   // Glide hands on the moment the last frame is wholly on show (its blend reaches it at T[NN - 1]); a last frame held
   // a frame's time more stopped the picture and the view for 50 to 70 ms at every node, then jumped (17 December 2026)
   const glideEnd = glideOn && w.T && !w.blur;
-  if (glideEnd && autoOn && w.k === NN - 1 && now - w.t0 >= w.T[NN - 1] && w.cornerNext && !playable(w.cornerNext.id, w.cornerNext.back, 0, w.cornerNext.n - 1) && now - (w.cWait || (w.cWait = now)) < 10000) { glideWant(); return; }   // the corner still loading: its first frame awaited
+  if (glideEnd && autoOn && w.k === NN - 1 && now - w.t0 >= w.T[NN - 1] && w.cornerNext && !stepGo([[w.cornerNext.id, w.cornerNext.back, 0, w.cornerNext.n - 1]]) && now - (w.cWait || (w.cWait = now)) < 120000) {   // the corner still loading: awaited, its share shown
+    glideWant(); if (now - w.cWait > 300) { busyEl.style.display = 'block'; busyEl.textContent = `loading the walk ahead… ${Math.round(100 * stepShare([[w.cornerNext.id, w.cornerNext.back, 0, w.cornerNext.n - 1]]))}%`; } return; }
+  if (w.cWait) { busyEl.style.display = 'none'; w.cWait = 0; w.waited = true; }
   if (w.k === NN - 1 && (glideEnd ? now - w.t0 >= w.T[NN - 1] : now - w.shownAt >= (w.T ? w.T[NN - 1] - w.T[NN - 2] : 1000 / (w.oneEach ? DFPS : VFPS)) - 1)) {
     if (w.done) { walking = null; p.close(); w.done(); return; }
     walking = null; p.close(); if (w.stalls) console.log('walk held', w.stalls, 'times');
@@ -939,7 +976,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
     if (w.leaveShuts) V[401] = 0;
     const zc = zipChain; if ((zc && zipHandoff(w)) || (!zc && autoOn && autoHandoff(w))) {   // the next walk's frame 0 is this one's last (both the node's picture): it starts at frame 1, in this same draw
       stepWalk(now, ticks);
-      if (walking && walking.k === 0 && glideEnd && walking.T) { walking.t0 = w.t0 + w.T[NN - 1]; stepWalk(now, ticks); }   // Glide: from its frame 0 (this walk's last picture) at the moment this one ended
+      if (walking && walking.k === 0 && glideEnd && walking.T) { walking.t0 = w.waited ? now : w.t0 + w.T[NN - 1]; stepWalk(now, ticks); }   // after a wait: from now, not from when the walk reached its end   // Glide: from its frame 0 (this walk's last picture) at the moment this one ended
       else if (walking && walking.k === 0) { walking.t0 -= walking.T ? walking.T[1] : 1000 / VFPS; stepWalk(now, ticks === null ? null : walking.oneEach ? 1 : Math.round(DFPS / VFPS)); }
       return;
     }
@@ -1636,7 +1673,7 @@ function autoHandoff(w) {
   if (w.cornerNext) return cornerHandoff(w);
   plan(b); if (!route.length) return false;
   const s = route[0].s, nw = walkFor(b, s.to);
-  if (!nw || !(SRC.has(nw[0]) || (glideOn && playable(nw[0], nw[2], w.corner ? w.corner.kout : 0, wn(nw[0]) - 1)))) return false;
+  if (!nw || !(SRC.has(nw[0]) || (glideOn && stepGo([[nw[0], nw[2], w.corner ? w.corner.kout : 0, wn(nw[0]) - 1]])))) return false;
   takeStep(b); seen.add(b); walking = null; w.p.close();
   const L = { t: Math.round(performance.now()), from: b, to: s.to, dy: 0, handoff: true }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
   if (w.corner) { L.corner = w.corner.id; cornerOut = { from: b, to: s.to, lo: w.corner.kout }; autoWant(); }   // out of a corner: the node already set, the walk out from the corner's last frame
@@ -1662,7 +1699,7 @@ function rangeFor(a, b, w, lo) {                        // the frames of walk w 
   return { lo: glideOn && cornersOn ? lo : 0, hi, corner };
 }
 function cornerHandoff(w) {                              // the walk in at its corner frame: the corner clip in its place
-  const c = w.cornerNext, b = w.to; if (!playable(c.id, c.back, 0, c.n - 1)) return false;
+  const c = w.cornerNext, b = w.to; if (!(glideOn ? stepGo([[c.id, c.back, 0, c.n - 1]]) : playable(c.id, c.back, 0, c.n - 1))) return false;
   seen.add(b); walking = null; w.p.close();
   glideEnsure(c.id, c.back, 0, c.n - 1);
   const rg = w.p.ring === ring ? ringB() : ring, plan = walkPlan(c.id, c.n, c.back), pp = takePre(c.id, rg, c.back, plan);
