@@ -1565,6 +1565,13 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     const sess = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local'] }).catch(e => { status('VR would not start: ' + e.message, 4000); return null; });
     if (!sess) return;
     vrLog.step('session');
+    // the XRWebGLLayer path, as the immersive-web samples (which ran on the Rift) take, unless ?xrlayers=1: with the
+    // WebXR Layers path three.js stopped the page for 36 s and drew no frame (18 December 2026)
+    const layers = typeof XRWebGLBinding !== 'undefined' && 'createProjectionLayer' in XRWebGLBinding.prototype;
+    if (layers && !/[?&]xrlayers=1/.test(location.search)) { try { delete XRWebGLBinding.prototype.createProjectionLayer; } catch (e) {} }
+    vrLog.step('layers ' + (layers ? ('createProjectionLayer' in XRWebGLBinding.prototype ? 'used' : 'offered, not used') : 'not offered'));
+    { const raf = sess.requestAnimationFrame.bind(sess); let seen = false;   // when the headset first asks for a frame
+      sess.requestAnimationFrame = cb => raf((tt, f) => { if (!seen) { seen = true; vrLog.step('xr raf'); } cb(tt, f); }); }
     try { await renderer.getContext().makeXRCompatible(); } catch (e) { vrLog.errs.push('makeXRCompatible: ' + e.message); }
     vrLog.step('xr-compatible');
     sess.addEventListener('select', () => setGlide(!glideOn));
