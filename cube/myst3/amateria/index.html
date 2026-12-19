@@ -1541,6 +1541,12 @@ renderer.setAnimationLoop((tx, xrFrame) => {
 // was, and moved each frame to put the head back at the middle of the spheres (leaning would otherwise move the eyes off
 // it and bend the room). A controller's trigger turns Glide on and off.
 const vrV = new THREE.Vector3();
+// the eyes' spacing in VR: the node's cube is 1 unit from the eye and a walk's sphere 10, so at the headset's scale
+// (a unit a metre) a node looked an arm's length away and each walk ten times as far (the maintainer, 18 December
+// 2026: "Everything just feels far bigger/closer than it should"). The rig is scaled down by VR_K, which brings the
+// eyes to a hundredth of a millimetre apart: both eyes see the same view, everything as far off as the sky, as a
+// 360 picture is usually shown. ?vrscale=K to try others (1 is the headset's own scale).
+const VR_K = +(new URLSearchParams(location.search).get('vrscale') || 2e-4);
 // a record of each VR session, shown on leaving it and kept in window.vrLast (18 December 2026: the page stopped
 // answering in VR on the Rift, and came back on Leave VR): the start's steps, frames drawn, the time between them
 const vrLog = { reset() { this.t0 = performance.now(); this.steps = []; this.gaps = []; this.last = null; this.errs = []; },
@@ -1552,7 +1558,7 @@ vrLog.reset();
 addEventListener('error', e => { if (renderer.xr.isPresenting) vrLog.errs.push(e.message); });
 function vrFollow(f) {
   const pose = f.getViewerPose(renderer.xr.getReferenceSpace()); if (!pose) return;
-  const q = pose.transform.position; vrV.set(q.x, q.y, q.z).applyQuaternion(rig.quaternion).negate(); rig.position.copy(vrV);
+  const q = pose.transform.position; vrV.set(q.x, q.y, q.z).multiplyScalar(rig.scale.x).applyQuaternion(rig.quaternion).negate(); rig.position.copy(vrV);
 }
 if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
   if (!ok) return;
@@ -1561,7 +1567,7 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
   b.onclick = async () => {
     if (renderer.xr.isPresenting) { renderer.xr.getSession().end(); return; }
     const d = new THREE.Vector3(); camera.getWorldDirection(d); rig.rotation.set(0, Math.atan2(-d.x, -d.z), 0);
-    vrLog.reset();
+    vrLog.reset(); rig.scale.setScalar(VR_K); camera.userData.far = camera.far; camera.far = Math.max(camera.far, 100 / VR_K); camera.updateProjectionMatrix();
     const sess = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local'] }).catch(e => { status('VR would not start: ' + e.message, 4000); return null; });
     if (!sess) return;
     vrLog.step('session');
@@ -1576,7 +1582,7 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     vrLog.step('xr-compatible');
     sess.addEventListener('select', () => setGlide(!glideOn));
     sess.addEventListener('visibilitychange', () => vrLog.step('visibility ' + sess.visibilityState));
-    sess.addEventListener('end', () => { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); b.textContent = 'Enter VR';
+    sess.addEventListener('end', () => { rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); rig.scale.setScalar(1); camera.far = camera.userData.far || 100; camera.updateProjectionMatrix(); b.textContent = 'Enter VR';
       vrLog.step('end'); window.vrLast = vrLog.sum(); console.log(window.vrLast); status(window.vrLast, 60000); });
     try { await renderer.xr.setSession(sess); } catch (e) { vrLog.errs.push('setSession: ' + e.message); }
     vrLog.step('ready'); b.textContent = 'Leave VR';
