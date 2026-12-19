@@ -1560,7 +1560,7 @@ const vrMat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false
   uniforms: { env: { value: cubeRT.texture }, h: { value: 1.6 }, R: { value: VR_R } },
   vertexShader: 'uniform float h, R; varying vec3 vD; void main(){ vD = normalize(position); float r = vD.y < 0.0 ? min(R, h / -vD.y) : R; gl_Position = projectionMatrix * modelViewMatrix * vec4(vD * r, 1.0); }',
   fragmentShader: 'uniform samplerCube env; varying vec3 vD; void main(){ gl_FragColor = textureCube(env, normalize(vD));\n#include <colorspace_fragment>\n}' });
-const vrMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128), vrMat); vrMesh.frustumCulled = false; vrScene.add(vrMesh);
+const vrMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128), vrMat); vrMesh.frustumCulled = false; vrMesh.renderOrder = -1;   // first: it has no depth test vrScene.add(vrMesh);
 const VR_FLOOR0 = +(new URLSearchParams(location.search).get('vrfloor') || 0);
 let vrH = 0, vrHStick = 0, vrHSaid = 0;
 function vrFloorH() { let v = VR_FLOOR0 || +(localStorage.getItem('amatVrFloor') || 0) || 1.6; return Math.min(4, Math.max(0.5, v)); }
@@ -1608,6 +1608,23 @@ function vrMaxF(L, r, min) {                             // the largest (or smal
   return B;
 }
 const vrMinF = (L, r) => vrMaxF(L, r, true);
+// The Touch controllers drawn in the hands (the maintainer, 19 December 2026: "Would be nice to be able to see my hands
+// in the space too"; the CV1 tracks no fingers, so WebXR gives the controllers, not hands). three's
+// XRControllerModelFactory fetches each controller's model from the WebXR input profiles; the grips are children of
+// the rig, as the camera is, and are made before the session is handed to three.js, which connects them.
+let vrHandsDone = false;
+async function vrHands() {
+  if (vrHandsDone) return; vrHandsDone = true;
+  try {
+    const { XRControllerModelFactory } = await import('three/addons/webxr/XRControllerModelFactory.js');
+    const f = new XRControllerModelFactory();
+    vrScene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 2.5)); const dl = new THREE.DirectionalLight(0xffffff, 1.5); dl.position.set(1, 2, 1); vrScene.add(dl);
+    for (const i of [0, 1]) {
+      const g = renderer.xr.getControllerGrip(i); g.add(f.createControllerModel(g)); rig.add(g);
+      g.addEventListener('connected', e => vrLog.step(`controller ${i}: ${e.data.handedness}, ${(e.data.profiles || []).join(' ')}`));
+    }
+  } catch (e) { vrLog.step('controllers failed: ' + e.message); }
+}
 async function vrDepthLoad(n) {
   vrDepth.set(n, null);
   try {
@@ -1696,6 +1713,7 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     sess.addEventListener('visibilitychange', () => vrLog.step('visibility ' + sess.visibilityState));
     sess.addEventListener('end', () => { if (glideBefore && !glideOn) setGlide(true); scene.add(rig); rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); rig.scale.setScalar(1); camera.far = camera.userData.far || 100; camera.updateProjectionMatrix(); b.textContent = 'Enter VR';
       vrLog.step('end'); window.vrLast = vrLog.sum(); console.log(window.vrLast); status(window.vrLast, 60000); });
+    await vrHands();
     try { await renderer.xr.setSession(sess); } catch (e) { vrLog.errs.push('setSession: ' + e.message); }
     vrLog.step('ready'); b.textContent = 'Leave VR';
   };
