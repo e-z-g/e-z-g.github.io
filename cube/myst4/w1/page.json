@@ -1,0 +1,57 @@
+{
+ "media": "https://zb-files.zbf.workers.dev/myst4/w1/walks/",
+ "nodes": {
+  "w1_z09_n010": {
+   "img": "nodes/w1_z09_n010.jpg",
+   "pos": [
+    -24.7941,
+    9.9276,
+    -46.6887
+   ]
+  },
+  "w1_z09_n020": {
+   "img": "nodes/w1_z09_n020.jpg",
+   "pos": [
+    -22.879,
+    9.9276,
+    -50.8141
+   ]
+  }
+ },
+ "walks": [
+  {
+   "a": "w1_z09_n010",
+   "b": "w1_z09_n020",
+   "length": 4.548,
+   "frames": 39,
+   "fps": 24,
+   "axes": [
+    [
+     0.907031,
+     0.0,
+     0.421064
+    ],
+    [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    [
+     0.421064,
+     0.0,
+     -0.907031
+    ]
+   ],
+   "kinds": {
+    "plain": {
+     "fwd": "m4_z09_010_020_plain_fwd.mp4",
+     "back": "m4_z09_010_020_plain_back.mp4"
+    },
+    "guided": {
+     "fwd": "m4_z09_010_020_guided_fwd.mp4",
+     "back": "m4_z09_010_020_guided_back.mp4"
+    }
+   }
+  }
+ ]
+}
