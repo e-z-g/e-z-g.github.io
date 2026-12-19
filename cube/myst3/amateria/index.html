@@ -124,7 +124,11 @@ const WOMANFACES = [];
 const shown = n => n;
 // each rendered walk: its video, the game heading it walks along (the mean of the hotspot bearings A to B and back),
 // its ends, and the door's state at its ends where it matters ("open" walks leave the open door: 104 or 105 is one end)
-const MEDIA = window.AMAT_MEDIA !== undefined ? window.AMAT_MEDIA : location.hostname === 'e-z-g.github.io' ? 'https://zb-files.zbf.workers.dev/myst3/amateria/' : '';
+// where the media come from: R2 on the site and on localhost (the copy served on the PC with the Rift, which WebXR
+// allows only on https or localhost), ?media=URL (or ?media=r2) to choose, beside the page elsewhere
+const R2MEDIA = 'https://zb-files.zbf.workers.dev/myst3/amateria/', MQ = new URLSearchParams(location.search).get('media');
+const MEDIA = window.AMAT_MEDIA !== undefined ? window.AMAT_MEDIA : MQ ? (MQ === 'r2' ? R2MEDIA : MQ.endsWith('/') ? MQ : MQ + '/')
+  : location.hostname === 'e-z-g.github.io' || location.hostname === 'localhost' ? R2MEDIA : '';
 // the walks published so far (amateria_finish.py): id -> { a, b, h, p, n }
 const WJ = await fetch(MEDIA + 'walks/walks.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
 const WALKVIDS = Object.entries(WJ).map(([id, w]) => [id, w.a, w.b, w.h, w.p || 0]);
