@@ -466,7 +466,7 @@ const fishMat = new THREE.ShaderMaterial({
 const fishScene = new THREE.Scene(), fishCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 fishScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), fishMat));
 function render() {
-  if (renderer.xr.isPresenting) { vrDraw(); return; }   // VR: the view on the grounded sphere, for each eye
+  if (renderer.xr.isPresenting || VRDRAW) { vrDraw(); return; }   // ?vrdraw=1: the VR drawing on the screen, to check it without a headset   // VR: the view on the grounded sphere, for each eye
   if (VW.mode !== 'nodes' && vwDraw()) return;
   sizeLabels();
   if (cuRect) {                                          // a close-up: the view drawn into its box, black round it
@@ -1553,6 +1553,7 @@ const vrV = new THREE.Vector3(); let vrFloor = false, vrTPrev = 0, vrC = null;
 // as for the fisheye) and that shown on a grounded sphere: below the horizon on a floor at the eye's measured height
 // above the real floor ('local-floor'), above it on a dome VR_R m off, at the headset's own scale. The floor then
 // lies where the body expects it, and that sets the size of everything. ?vrscale=K scales the eyes' spacing.
+const VRDRAW = /[?&]vrdraw=1/.test(location.search);
 const VR_K = +(new URLSearchParams(location.search).get('vrscale') || 1), VR_R = 40;
 const vrScene = new THREE.Scene();
 // the floor's depth below the eye: the maintainer's setting (the thumbstick, up lowers the floor, kept in localStorage),
@@ -1563,7 +1564,7 @@ const vrMat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false
   uniforms: { env: { value: cubeRT.texture }, h: { value: 1.6 }, R: { value: VR_R } },
   vertexShader: 'uniform float h, R; varying vec3 vD; void main(){ vD = normalize(position); float r = vD.y < 0.0 ? min(R, h / -vD.y) : R; gl_Position = projectionMatrix * modelViewMatrix * vec4(vD * r, 1.0); }',
   fragmentShader: 'uniform samplerCube env; varying vec3 vD; void main(){ gl_FragColor = textureCube(env, normalize(vD));\n#include <colorspace_fragment>\n}' });
-const vrMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128), vrMat); vrMesh.frustumCulled = false; vrMesh.renderOrder = -1;   // first: it has no depth test vrScene.add(vrMesh);
+const vrMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128), vrMat); vrMesh.frustumCulled = false; vrMesh.renderOrder = -1; vrScene.add(vrMesh);   // first: it has no depth test
 const VR_FLOOR0 = +(new URLSearchParams(location.search).get('vrfloor') || 0);
 let vrH = 0, vrHStick = 0, vrHSaid = 0;
 function vrFloorH() { let v = VR_FLOOR0 || +(localStorage.getItem('amatVrFloor') || 0) || 1.6; return Math.min(4, Math.max(0.5, v)); }
@@ -1681,7 +1682,15 @@ function vrHandsPose(f) {
       const bq = vrAimO.dot(vrAimD), c = vrAimO.lengthSq() - VR_AIM * VR_AIM, tt = -bq + Math.sqrt(Math.max(0, bq * bq - c));
       const dir = vrAimO.clone().addScaledVector(vrAimD, tt).normalize();
       spot = here && !busy && !wsphere.visible ? spotAt(here, dir) : null; if (spot && spot.frame) spot = null;
+      h.dir = dir;
     }
+    // the aim's state, noted when it changes (at most every 2 s a hand), for vrLast: why no hotspot is found
+    const why = !rp ? 'no ray' : grip ? 'grip' : !here ? 'no node' : busy ? 'busy' : wsphere.visible ? 'walk sphere' : spot ? 'on ' + (spot.to || spot.kind)
+      : `none at heading ${(Math.atan2(-h.dir.x, -h.dir.z) * 180 / Math.PI).toFixed(0)}, pitch ${(Math.asin(h.dir.y) * 180 / Math.PI).toFixed(0)}`;
+    const tn = performance.now();
+    if (why.split(' at ')[0] !== (h.why || '').split(' at ')[0] && tn - (h.whyAt || 0) > 2000) { vrLog.step(`aim ${src.handedness}: ${why}`); h.why = why; h.whyAt = tn; }
+    if (!h.said) { h.said = true; vrLog.step(`${src.handedness}: ray ${!!src.targetRaySpace}, gamepad ${gp ? gp.mapping + ' ' + gp.buttons.length + ' buttons ' + gp.axes.length + ' axes' : 'none'}, profiles ${(src.profiles || []).join(' ')}`); }
+    if (trig && trig.value > 0.5 && !h.was && !spot) vrLog.step(`trigger ${src.handedness} with no hotspot (${why})`);
     const k = grip ? 1002 : spot ? CURSOR_BMP[spot.cursor] || 1000 : 1001;
     const t = vrHandT[k] || vrHandT[1001]; if (t && h.mat.map !== t) { h.mat.map = t; h.mat.needsUpdate = true; }
     h.mat.opacity = spot || grip ? 1 : 0.45; h.m.visible = !!t;
@@ -1732,6 +1741,7 @@ async function vrDepthLoad(n) {
     vrLog.step(`depth for ${n}`);
   } catch (e) { vrLog.step(`depth for ${n} failed: ${e.message}`); }
 }
+if (VRDRAW) window.vrDbg = { vrScene, vrMesh, vrMat, rig, camera, cubeRT, THREE };
 function vrDraw() {
   cubeCam.update(renderer, scene);
   const at = !wsphere.visible && here && DEPTH ? here : null;
