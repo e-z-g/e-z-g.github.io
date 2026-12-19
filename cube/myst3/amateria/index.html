@@ -1589,43 +1589,53 @@ function vrStick(frame, dt) {                            // the thumbstick's up 
     vrLog.step(`floor set ${vrH.toFixed(2)} m (${(vrH / 0.3048).toFixed(1)} ft)`);
   }
 }
-// Depth at the nodes in VR (the maintainer, 19 December 2026: "Can you put depth maps in at nodes"). Each node's depth
-// (mv3d/pc/amat_node_depth.py: Depth Anything 3 on the faces of 8 neighbouring nodes at once, posed by the model)
-// is a 513 x 257 grid of directions, R and G the high and low bytes of q = (ln d - ln 0.1) / ln 1e4 * 65535, d in
-// metres with the median distance down 1.6 m. At a node the cube's picture is drawn on that grid pushed out to each
-// distance, scaled with the floor setting (vrH / 1.6); during a walk, and where a node has no depth, on the bowl.
-// The depth comes from the page's folder (depth/) on localhost, else from MEDIA, or ?depth=URL; ?depth=off for none.
-const DQ = new URLSearchParams(location.search).get('depth');
+// Depth at the nodes in VR (the maintainer, 19 December 2026: "Can you put depth maps in at nodes"; of the ways tried,
+// "I like plain the best still"; then "1,2,3": every node, a finer grid with the depth's edges on the picture's, a
+// smooth change to and from the walks, and a back layer of what lies behind near things). mv3d/pc/amat_node_depth.py
+// in myst-reference makes, per node, on a grid of (W+1) x (H+1) directions (column i longitude 2 pi i / W from -z
+// toward +x, row j latitude pi/2 - pi j / H), R and G the high and low bytes of q = (ln d - ln 0.1) / ln 1e4 * 65535,
+// d in metres (the median distance down 1.6 m): <n>.png the front; <n>_back.png the back layer near the front's
+// edges (0 elsewhere), the far side's distance continued behind the near thing; <n>_back.jpg its color, from the
+// nodes around where they see it. Two ways, A or X going from one to the other (kept in localStorage): plain, the
+// cube's picture on the front; layered, the front torn where a triangle's distances differ over VR_TEAR times, and
+// behind it the back layer in its own color. The distances scale with the floor setting (vrH / 1.6). Walks keep the
+// bowl: at a walk's start the node's front flattens onto the bowl over VR_MORPH s (the walk's first frame is the
+// node's picture), and at its end the next node's rises from it. The depth comes from the page's folder (depth/) on
+// localhost, else from MEDIA, or ?depth=URL; ?depth=off for none.
+const VQ = new URLSearchParams(location.search), DQ = VQ.get('depth');
 const DEPTH = DQ === 'off' ? null : DQ ? (DQ.endsWith('/') ? DQ : DQ + '/') : location.hostname === 'localhost' ? 'depth/' : MEDIA + 'depth/';
-const DW = 512, DH = 256, vrDepth = new Map();          // node -> the mesh, or null when it has no depth
-const vrDGeo = (() => {                                  // the grid: unit directions, triangles between them
-  const g = new THREE.BufferGeometry(), dir = new Float32Array((DW + 1) * (DH + 1) * 3), ix = [];
-  for (let j = 0; j <= DH; j++) for (let i = 0; i <= DW; i++) {
-    const lon = 2 * Math.PI * i / DW, lat = Math.PI / 2 - Math.PI * j / DH, o = 3 * (j * (DW + 1) + i);
-    dir[o] = Math.sin(lon) * Math.cos(lat); dir[o + 1] = Math.sin(lat); dir[o + 2] = -Math.cos(lon) * Math.cos(lat);
-  }
-  for (let j = 0; j < DH; j++) for (let i = 0; i < DW; i++) { const a = j * (DW + 1) + i, b = a + 1, c = a + DW + 1, d = c + 1; ix.push(a, c, b, b, c, d); }
-  g.setAttribute('position', new THREE.BufferAttribute(dir, 3)); g.setIndex(ix); return g;
-})();
-const vrDMat = new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { env: { value: cubeRT.texture }, k: { value: 1 } },
-  vertexShader: 'attribute float dist; uniform float k; varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position * dist * k, 1.0); }',
-  fragmentShader: 'uniform samplerCube env; varying vec3 vD; void main(){ gl_FragColor = textureCube(env, normalize(vD));\n#include <colorspace_fragment>\n}' });
-const VQ = new URLSearchParams(location.search);
-const VR_THIN = +(VQ.get('dthin') ?? 2), VR_TEAR = +(VQ.get('dtear') || 1.25), VR_BACK = +(VQ.get('dback') ?? 8);
-const VR_DMODES = ['plain', 'torn', 'flat'];
+const VR_TEAR = +(VQ.get('dtear') || 1.2), VR_MORPH = 0.33, VR_DMODES = ['plain', 'layered'];
 let vrDMode = VQ.get('dmode') || localStorage.getItem('amatVrDepthMode') || 'plain'; if (!VR_DMODES.includes(vrDMode)) vrDMode = 'plain';
-function vrMaxF(L, r, min) {                             // the largest (or smallest) over a square of 2r + 1 grid steps, round in longitude
-  if (!r) return L;
-  const W1 = DW + 1, H1 = DH + 1, A = new Float32Array(L.length), B = new Float32Array(L.length), f = min ? Math.min : Math.max;
-  for (let j = 0; j < H1; j++) for (let i = 0; i < W1; i++) {
-    let v = L[j * W1 + i]; for (let k = -r; k <= r; k++) { const ii = ((i + k) % DW + DW) % DW; v = f(v, L[j * W1 + ii]); } A[j * W1 + i] = v;
+const vrDepth = new Map(), vrGrids = new Map();          // node -> its meshes (null: none); 'WxH' -> the grid
+function vrGrid(W, H) {                                  // unit directions, texture coordinates, triangles between them
+  const key = W + 'x' + H; if (vrGrids.has(key)) return vrGrids.get(key);
+  const N = (W + 1) * (H + 1), dir = new Float32Array(N * 3), uv = new Float32Array(N * 2), ix = new Uint32Array(W * H * 6);
+  for (let j = 0; j <= H; j++) for (let i = 0; i <= W; i++) {
+    const lon = 2 * Math.PI * i / W, lat = Math.PI / 2 - Math.PI * j / H, o = j * (W + 1) + i;
+    dir[3 * o] = Math.sin(lon) * Math.cos(lat); dir[3 * o + 1] = Math.sin(lat); dir[3 * o + 2] = -Math.cos(lon) * Math.cos(lat);
+    uv[2 * o] = i / W; uv[2 * o + 1] = 1 - j / H;
   }
-  for (let j = 0; j < H1; j++) for (let i = 0; i < W1; i++) {
-    let v = A[j * W1 + i]; for (let k = -r; k <= r; k++) { const jj = Math.min(DH, Math.max(0, j + k)); v = f(v, A[jj * W1 + i]); } B[j * W1 + i] = v;
-  }
-  return B;
+  let k = 0;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { const a = j * (W + 1) + i, b = a + 1, c = a + W + 1, d = c + 1; ix.set([a, c, b, b, c, d], k); k += 6; }
+  const g = { W, H, N, pos: new THREE.BufferAttribute(dir, 3), uv: new THREE.BufferAttribute(uv, 2), index: new THREE.BufferAttribute(ix, 1) };
+  vrGrids.set(key, g); return g;
 }
-const vrMinF = (L, r) => vrMaxF(L, r, true);
+// each sheet: the distance (attribute dist) times k, moved toward the bowl (the floor h below the eye, the dome R off) by u
+const VR_BOWL = 'uniform float k, u, h, R; float bowl(vec3 d) { return d.y < 0.0 ? min(R, h / -d.y) : R; }';
+const vrDMat = new THREE.ShaderMaterial({ side: THREE.DoubleSide,
+  uniforms: { env: { value: cubeRT.texture }, k: { value: 1 }, u: { value: 0 }, h: { value: 1.6 }, R: { value: 40 } },
+  vertexShader: VR_BOWL + ' attribute float dist; varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position * mix(dist * k, bowl(position), u), 1.0); }',
+  fragmentShader: 'uniform samplerCube env; varying vec3 vD; void main(){ gl_FragColor = textureCube(env, normalize(vD));\n#include <colorspace_fragment>\n}' });
+const vrBackMat = new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { map: { value: null }, k: vrDMat.uniforms.k, u: vrDMat.uniforms.u, h: vrDMat.uniforms.h, R: vrDMat.uniforms.R },
+  vertexShader: VR_BOWL + ' attribute float dist; varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position * mix(dist * k, bowl(position), u), 1.0); }',
+  fragmentShader: 'uniform sampler2D map; varying vec2 vUv; void main(){ gl_FragColor = texture2D(map, vUv);\n#include <colorspace_fragment>\n}' });
+const vrDec = (px, i) => Math.exp(Math.log(0.1) + (px[4 * i] * 256 + px[4 * i + 1]) / 65535 * Math.log(1e4));
+async function vrPixels(url) {                           // an image's RGBA bytes, no color conversion, or null
+  const r = await fetch(url); if (!r.ok) return null;
+  const bm = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const cv = new OffscreenCanvas(bm.width, bm.height), cx = cv.getContext('2d'); cx.drawImage(bm, 0, 0);
+  return { w: bm.width, h: bm.height, px: cx.getImageData(0, 0, bm.width, bm.height).data };
+}
 // The controllers drawn as Myst III's own hand cursors (the maintainer, 19 December 2026: "Would be nice to be able to
 // see my hands in the space too", then "Can you make the controllers into the built in hand cursors it will look
 // hilarious"). The cursors are the game's GLOB 1000 (pointing), 1001 (open) and 1002 (grabbing), bitmaps in
@@ -1699,56 +1709,67 @@ function vrHandsPose(f) {
   }
   for (const side in vrHand) if (!seen.has(side)) vrHand[side].m.visible = false;
 }
+function vrDepthDrop(o) {                                // a node's meshes freed, the grid's shared parts kept
+  o.traverse(x => {
+    if (!x.isMesh) return; const g = x.geometry; g.deleteAttribute('position'); g.deleteAttribute('uv');
+    if (g.index && g.index.count === g.index.array.length && vrGrids.size && [...vrGrids.values()].some(G => G.index === g.index)) g.setIndex(null);
+    g.dispose(); if (x.material !== vrDMat) { const t = x.material.uniforms && x.material.uniforms.map && x.material.uniforms.map.value; if (t) t.dispose(); x.material.dispose(); }
+  });
+  vrScene.remove(o);
+}
 async function vrDepthLoad(n) {
+  for (const [k, o] of vrDepth) {                         // the 4 nodes last loaded kept, the others freed
+    if (vrDepth.size < 4) break;
+    if (o === vrShown || k === here) continue;
+    if (o) vrDepthDrop(o); vrDepth.delete(k);
+  }
   vrDepth.set(n, null);
   try {
-    const r = await fetch(DEPTH + num(n) + '.png'); if (!r.ok) { vrLog.step(`no depth for ${n}`); return; }
-    const bm = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-    const cv = new OffscreenCanvas(bm.width, bm.height), cx = cv.getContext('2d'); cx.drawImage(bm, 0, 0);
-    const px = cx.getImageData(0, 0, bm.width, bm.height).data, N = (DW + 1) * (DH + 1), dist = new Float32Array(N);
-    if (bm.width !== DW + 1 || bm.height !== DH + 1) { vrLog.step(`depth for ${n} is ${bm.width} x ${bm.height}`); return; }
-    const L = new Float32Array(N);                       // ln of the distance
-    for (let i = 0; i < N; i++) L[i] = Math.log(0.1) + (px[4 * i] * 256 + px[4 * i + 1]) / 65535 * Math.log(1e4);
-    // (the maintainer, 19 December 2026: "ropes creating giant cliffs behind them ruins the illusion very quickly", then,
-    // of thin things flattened and the sheet torn: "things are doubled behind themselves and ropes are just part of the
-    // background now"). Three ways, the A or X button going from one to the next (VR_DMODES, kept in localStorage):
-    // plain, one sheet over every distance; torn, the sheet torn where a triangle's distances differ by over VR_TEAR
-    // times and a back sheet behind, each point the farthest within VR_BACK steps; flat, as torn after near things
-    // narrower than about 2 VR_THIN + 1 steps take the depth behind them (a closing of the distance).
-    const lim = Math.log(VR_TEAR);
-    const tear = F => {
-      const ix = [];
-      for (let j = 0; j < DH; j++) for (let i = 0; i < DW; i++) {
-        const a = j * (DW + 1) + i, b = a + 1, c = a + DW + 1, d = c + 1;
-        for (const [p, q, r] of [[a, c, b], [b, c, d]]) {
-          const lo = Math.min(F[p], F[q], F[r]), hi = Math.max(F[p], F[q], F[r]);
-          if (hi - lo <= lim) ix.push(p, q, r);
-        }
+    const F = await vrPixels(DEPTH + num(n) + '.png'); if (!F) { vrLog.step(`no depth for ${n}`); return; }
+    const G = vrGrid(F.w - 1, F.h - 1), N = G.N, front = new Float32Array(N);
+    for (let i = 0; i < N; i++) front[i] = vrDec(F.px, i);
+    const sheet = (dist, index, mat, uv) => {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', G.pos); if (uv) g.setAttribute('uv', G.uv);
+      g.setIndex(index); g.setAttribute('dist', new THREE.BufferAttribute(dist, 1));
+      const m = new THREE.Mesh(g, mat); m.frustumCulled = false; return m;
+    };
+    const plain = sheet(front, G.index, vrDMat), m = new THREE.Group(); m.add(plain); m.userData = { plain, layered: null, n };
+    m.visible = false; vrScene.add(m); vrDepth.set(n, m); vrLog.step(`depth for ${n}, ${G.W} x ${G.H}`);
+    // the layered way: the back layer, and the front torn
+    const [B, T] = await Promise.all([vrPixels(DEPTH + num(n) + '_back.png'),
+      new Promise(res => new THREE.TextureLoader().load(DEPTH + num(n) + '_back.jpg', t => { t.colorSpace = THREE.SRGBColorSpace; res(t); }, undefined, () => res(null)))]);
+    if (!B || !T || B.w !== F.w || B.h !== F.h) { vrLog.step(`no back layer for ${n}`); return; }
+    const back = new Float32Array(N); let inZone = 0;
+    for (let i = 0; i < N; i++) { const z = B.px[4 * i] || B.px[4 * i + 1]; back[i] = z ? vrDec(B.px, i) : front[i] * 1.03; inZone += z ? 1 : 0; }
+    const lim = Math.log(VR_TEAR), ix = [];
+    for (let j = 0; j < G.H; j++) for (let i = 0; i < G.W; i++) {
+      const a = j * (G.W + 1) + i, b = a + 1, c = a + G.W + 1, d = c + 1;
+      for (const [p, q, r] of [[a, c, b], [b, c, d]]) {
+        const lo = Math.min(front[p], front[q], front[r]), hi = Math.max(front[p], front[q], front[r]);
+        if (Math.log(hi / lo) <= lim) ix.push(p, q, r);
       }
-      return ix;
-    };
-    const sheet = (Ld, index) => {
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', vrDGeo.attributes.position); g.setIndex(index);
-      const D = new Float32Array(N); for (let i = 0; i < N; i++) D[i] = Math.exp(Ld[i]); g.setAttribute('dist', new THREE.BufferAttribute(D, 1));
-      const m = new THREE.Mesh(g, vrDMat); m.frustumCulled = false; return m;
-    };
-    const flat = vrMinF(vrMaxF(L, VR_THIN), VR_THIN), modes = {};
-    modes.plain = new THREE.Group(); modes.plain.add(sheet(L, vrDGeo.index));
-    modes.torn = new THREE.Group(); modes.torn.add(sheet(L, tear(L)), sheet(vrMaxF(L, VR_BACK), vrDGeo.index));
-    modes.flat = new THREE.Group(); modes.flat.add(sheet(flat, tear(flat)), sheet(vrMaxF(flat, VR_BACK), vrDGeo.index));
-    const m = new THREE.Group(); for (const k of VR_DMODES) { modes[k].visible = false; m.add(modes[k]); } m.userData.modes = modes;
-    m.visible = false; vrScene.add(m); vrDepth.set(n, m);
-    vrLog.step(`depth for ${n}`);
+    }
+    const bm = vrBackMat.clone(); bm.uniforms.map = { value: T };
+    for (const k of ['k', 'u', 'h', 'R']) bm.uniforms[k] = vrDMat.uniforms[k];
+    const lay = new THREE.Group(); lay.add(sheet(front, new THREE.BufferAttribute(new Uint32Array(ix), 1), vrDMat), sheet(back, G.index, bm, true));
+    lay.visible = false; m.add(lay); m.userData.layered = lay;
+    vrLog.step(`back layer for ${n}: ${(100 * inZone / N).toFixed(0)}% of the grid, ${(100 - ix.length / 6 / G.W / G.H * 100).toFixed(1)}% of the front torn`);
   } catch (e) { vrLog.step(`depth for ${n} failed: ${e.message}`); }
 }
+// the node whose depth is shown, and how far its front has gone toward the bowl (0 its depth, 1 the bowl)
+let vrShown = null, vrU = 1, vrUAt = 0;
 if (VRDRAW) window.vrDbg = { vrScene, vrMesh, vrMat, rig, camera, cubeRT, THREE };
 function vrDraw() {
   cubeCam.update(renderer, scene);
-  const at = !wsphere.visible && here && DEPTH ? here : null;
-  if (at && !vrDepth.has(at)) vrDepthLoad(at);
-  const m = at ? vrDepth.get(at) : null;
-  for (const [n, o] of vrDepth) if (o) { o.visible = o === m; if (o === m) for (const k of VR_DMODES) o.userData.modes[k].visible = k === vrDMode; }
-  vrMesh.visible = !m; vrDMat.uniforms.k.value = vrH / 1.6;
+  const want = !wsphere.visible && here && DEPTH ? here : null;
+  if (want && !vrDepth.has(want)) vrDepthLoad(want);
+  const wm = want ? vrDepth.get(want) : null, tn = performance.now(), dt = vrUAt ? Math.min(0.1, (tn - vrUAt) / 1000) : 0; vrUAt = tn;
+  if (vrShown && (!wm || wm.userData.n !== vrShown.userData.n)) { vrU = Math.min(1, vrU + dt / VR_MORPH); if (vrU >= 1) vrShown = null; }   // flattening
+  else if (!vrShown && wm) { vrShown = wm; vrU = 1; }                                                                                     // a node to rise
+  else if (vrShown) vrU = Math.max(0, vrU - dt / VR_MORPH);                                                                               // rising, or risen
+  const lay = vrShown && vrU === 0 && vrDMode === 'layered' && vrShown.userData.layered;
+  for (const [n, o] of vrDepth) if (o) { o.visible = o === vrShown; if (o === vrShown) { o.userData.plain.visible = !lay; if (o.userData.layered) o.userData.layered.visible = !!lay; } }
+  vrMesh.visible = !vrShown; vrDMat.uniforms.k.value = (vrH || 1.6) / 1.6; vrDMat.uniforms.u.value = vrU; vrDMat.uniforms.h.value = vrH || 1.6;   // vrH is 0 outside VR (?vrdraw=1)
   renderer.render(vrScene, camera);
 }
 // a record of each VR session, shown on leaving it and kept in window.vrLast (18 December 2026: the page stopped
