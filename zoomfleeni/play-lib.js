@@ -146,6 +146,11 @@
         for (const [k, v] of Object.entries(r.frames)) frames[+k] = b64(v);
         return compound(old, frames);
       }
+      if (r.tag === 'REGS' && r.words) {             // every value, where the mod changes the length
+        const out = new Uint8Array(2 * r.words.length), dv = new DataView(out.buffer);
+        r.words.forEach((v, k) => dv.setInt16(2 * k, v));
+        return out;
+      }
       if (r.tag === 'REGS') {
         const out = old.slice();
         const dv = new DataView(out.buffer);
@@ -352,7 +357,7 @@ exit
     for (const [path, data] of Object.entries(game)) {
       if (!path.startsWith('HDD/')) continue;
       let d = data;
-      if (patch && path.slice(4).toUpperCase() === patch.exe.path.toUpperCase()) d = patchExe(data, patch.exe.bytes);
+      if (patch && patch.exe && path.slice(4).toUpperCase() === patch.exe.path.toUpperCase()) d = patchExe(data, patch.exe.bytes);
       files.push({ path: 'hdd/' + path.slice(4), data: d });
     }
     let mount;

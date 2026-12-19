@@ -8,6 +8,9 @@
   Logical Journey of the Zoombinis (1996), in the browser, with the Fleens'
   hair, eyes, noses and feet on the Zoombinis - lemon-lime as well, with ?green;
   whole Fleens in their place, with ?fleens - or as it shipped, with ?original.
+  On top of any of these, &abyss mends Bubblewonder Abyss's three layouts that
+  strand some bands (abyss.json, from tools/mod_abyss_layouts.py), so that every
+  band tested crosses.
 
   None of the game is in this repository. The page fetches the Zomb's Lair
   installer from archive.org through its /cors/ path (the one that sends a
@@ -54,7 +57,8 @@
     box-shadow: inset 0 2px 0 #c0c0c0, inset -2px 0 0 #c0c0c0, inset 2px 0 0 #202020, inset 0 -2px 0 #202020;
   }
   header a:hover { filter: brightness(1.08); }
-  header a[aria-current] {
+  header a#abyss { margin-left: 6px; }
+  header a[aria-current], header a[aria-pressed="true"] {
     background: var(--tan); color: #4a1d08; text-shadow: 1px 1px 0 #f1dfb2;
     box-shadow: inset 0 2px 0 #844a39, inset -2px 0 0 #844a39, inset 2px 0 0 #fefefe, inset 0 -2px 0 #fefefe;
   }
@@ -74,6 +78,8 @@
   <a href="?green" id="green">Green</a>
   <a href="?fleens" id="fleens">Fleens</a>
   <a href="?original" id="original">Original</a>
+  <a href="?abyss" id="abyss" role="button" aria-pressed="false"
+     title="Bubblewonder Abyss's three layouts mended, so that no band is stranded">Abyss mended</a>
   <span id="status">Starting…</span>
   <span id="fallback">- or <label>use the installer on this device<input type="file" id="file"></label>
     (<i>Logical Journey of the Zoombinis.exe</i>, from archive.org's Zomb's Lair item)</span>
@@ -89,6 +95,13 @@ const PATCHES = { parts: 'fleen-parts.json', green: 'fleen-green.json', fleens: 
 const params = new URLSearchParams(location.search);
 const mode = Object.keys(PATCHES).find(k => params.has(k)) || 'parts';
 document.getElementById(mode).setAttribute('aria-current', 'page');
+// The Abyss switch goes on top of any mode: each mode's link keeps it, and
+// its own link turns it on or off in the mode playing.
+const abyss = params.has('abyss');
+const modeHref = (m, ab) => '?' + [m === 'parts' ? '' : m, ab ? 'abyss' : ''].filter(Boolean).join('&');
+for (const m of Object.keys(PATCHES)) document.getElementById(m).href = modeHref(m, abyss);
+document.getElementById('abyss').href = modeHref(mode, !abyss);
+document.getElementById('abyss').setAttribute('aria-pressed', String(abyss));
 
 const statusEl = document.getElementById('status');
 function say(text, error = false) {
@@ -134,7 +147,7 @@ async function build(patch) {
   const exe = await installer();
   say('Unpacking Windows 3.1 and the game…');
   const game = await ZoombiniPlay.unpack(exe);
-  say(patch ? 'Turning the Zoombinis into Fleens…' : 'Packing the game for js-dos…');
+  say(patch && patch.exe ? 'Turning the Zoombinis into Fleens…' : patch ? 'Mending the Abyss…' : 'Packing the game for js-dos…');
   await new Promise(r => setTimeout(r, 30));             // let the message paint
   const blob = new Blob(ZoombiniPlay.bundle(game, patch));
   say('Starting Windows 3.1…');
@@ -167,6 +180,12 @@ async function start() {
     const text = await (await realFetch(PATCHES[mode])).text();
     patchData = JSON.parse(text);
     tag = PATCHES[mode].replace('.json', '-') + ZoombiniPlay.crc32(new TextEncoder().encode(text)).toString(16);
+  }
+  if (abyss) {
+    const text = await (await realFetch('abyss.json')).text();
+    patchData = patchData || { archives: {} };
+    Object.assign(patchData.archives, JSON.parse(text).archives);
+    tag += '-abyss-' + ZoombiniPlay.crc32(new TextEncoder().encode(text)).toString(16);
   }
   bundleName = `zoombinis-${tag}.jsdos`;
   say(chosen ? 'Using the installer from this device…' : 'Looking for the game in this browser…');
