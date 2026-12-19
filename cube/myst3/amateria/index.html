@@ -1544,7 +1544,7 @@ renderer.setAnimationLoop((tx, xrFrame) => {
 // steering) waits until VR ends. The rig is turned once to the heading on show as VR starts, so the view stays where it
 // was, and moved each frame to put the head back at the middle of the spheres (leaning would otherwise move the eyes off
 // it and bend the room). A controller's trigger turns Glide on and off.
-const vrV = new THREE.Vector3(); let vrFloor = false;
+const vrV = new THREE.Vector3(); let vrFloor = false, vrTPrev = 0;
 // The scale in VR (the maintainer, 18 December 2026: everything "far bigger/closer than it should", then, with both
 // eyes given one view at the sky's distance, "I still feel like a midget"). The view is drawn into the cube (cubeCam,
 // as for the fisheye) and that shown on a grounded sphere: below the horizon on a floor at the eye's measured height
@@ -1552,15 +1552,26 @@ const vrV = new THREE.Vector3(); let vrFloor = false;
 // lies where the body expects it, and that sets the size of everything. ?vrscale=K scales the eyes' spacing.
 const VR_K = +(new URLSearchParams(location.search).get('vrscale') || 1), VR_R = 40;
 const vrScene = new THREE.Scene();
-const vrMat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: { env: { value: cubeRT.texture } },
-  vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+// the floor's depth below the eye: the maintainer's setting (the thumbstick, up lowers the floor, kept in localStorage),
+// else ?vrfloor=M, else 1.6 m, about a standing person's eye height. The headset's measured eye height above the real
+// floor is not used: seated (the maintainer, 19 December 2026, "should be like 5 ft, seems too close still") it puts
+// the floor a seated eye height down. The vertex shader lays the unit sphere's lower half onto the floor.
+const vrMat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false,
+  uniforms: { env: { value: cubeRT.texture }, h: { value: 1.6 }, R: { value: VR_R } },
+  vertexShader: 'uniform float h, R; varying vec3 vD; void main(){ vD = normalize(position); float r = vD.y < 0.0 ? min(R, h / -vD.y) : R; gl_Position = projectionMatrix * modelViewMatrix * vec4(vD * r, 1.0); }',
   fragmentShader: 'uniform samplerCube env; varying vec3 vD; void main(){ gl_FragColor = textureCube(env, normalize(vD));\n#include <colorspace_fragment>\n}' });
-const vrMesh = new THREE.Mesh(new THREE.BufferGeometry(), vrMat); vrMesh.frustumCulled = false; vrScene.add(vrMesh);
-let vrH = 0;                                             // the eye height the floor was laid for
-function vrGround(h) {                                   // the sphere, its lower half pressed onto the floor h below the eye
-  const g = new THREE.SphereGeometry(VR_R, 256, 128), pos = g.attributes.position, v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).normalize(); v.multiplyScalar(v.y < 0 ? Math.min(VR_R, h / -v.y) : VR_R); pos.setXYZ(i, v.x, v.y, v.z); }
-  vrMesh.geometry.dispose(); vrMesh.geometry = g; vrH = h;
+const vrMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 256, 128), vrMat); vrMesh.frustumCulled = false; vrScene.add(vrMesh);
+const VR_FLOOR0 = +(new URLSearchParams(location.search).get('vrfloor') || 0);
+let vrH = 0, vrHStick = 0, vrHSaid = 0;
+function vrFloorH() { let v = VR_FLOOR0 || +(localStorage.getItem('amatVrFloor') || 0) || 1.6; return Math.min(4, Math.max(0.5, v)); }
+function vrStick(frame, dt) {                            // the thumbstick's up and down move the floor, 0.4 m a second
+  let y = 0;
+  for (const src of frame.session.inputSources) { const g = src.gamepad; if (g && g.axes.length >= 4 && Math.abs(g.axes[3]) > 0.2) y = g.axes[3]; }
+  if (y) { vrH = Math.min(4, Math.max(0.5, vrH - y * 0.4 * dt)); vrMat.uniforms.h.value = vrH; vrHStick = performance.now(); }
+  else if (vrHStick && performance.now() - vrHStick > 600 && vrH !== vrHSaid) {
+    vrHSaid = vrH; vrHStick = 0; try { localStorage.setItem('amatVrFloor', vrH.toFixed(3)); } catch (e) {}
+    vrLog.step(`floor set ${vrH.toFixed(2)} m (${(vrH / 0.3048).toFixed(1)} ft)`);
+  }
 }
 function vrDraw() { cubeCam.update(renderer, scene); renderer.render(vrScene, camera); }
 // a record of each VR session, shown on leaving it and kept in window.vrLast (18 December 2026: the page stopped
@@ -1575,7 +1586,8 @@ addEventListener('error', e => { if (renderer.xr.isPresenting) vrLog.errs.push(e
 function vrFollow(f) {
   const pose = f.getViewerPose(renderer.xr.getReferenceSpace()); if (!pose) return;
   const q = pose.transform.position; vrV.set(q.x, q.y, q.z).multiplyScalar(rig.scale.x).applyQuaternion(rig.quaternion).negate(); rig.position.copy(vrV);
-  const h = vrFloor && q.y > 0.4 && q.y < 2.4 ? q.y : 1.6; if (Math.abs(h - vrH) > 0.15) { vrGround(h); vrLog.step(`floor ${h.toFixed(2)} m below the eye`); }
+  if (!vrH) { vrH = vrHSaid = vrFloorH(); vrMat.uniforms.h.value = vrH; vrLog.step(`floor ${vrH.toFixed(2)} m (${(vrH / 0.3048).toFixed(1)} ft) below the eye; the headset ${vrFloor ? 'measures the eye ' + q.y.toFixed(2) + ' m above the real floor' : 'gives no floor'}`); }
+  const tn = performance.now(); vrStick(f, vrTPrev ? Math.min(0.1, (tn - vrTPrev) / 1000) : 0); vrTPrev = tn;
 }
 if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
   if (!ok) return;
@@ -1589,7 +1601,7 @@ if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => {
     if (!sess) return;
     vrLog.step('session');
     vrFloor = !sess.enabledFeatures || sess.enabledFeatures.includes('local-floor'); renderer.xr.setReferenceSpaceType(vrFloor ? 'local-floor' : 'local');
-    vrLog.step(vrFloor ? 'local-floor' : 'local'); vrH = 0; vrScene.add(rig);
+    vrLog.step(vrFloor ? 'local-floor' : 'local'); vrH = 0; vrTPrev = 0; vrScene.add(rig);
     // the XRWebGLLayer path, as the immersive-web samples (which ran on the Rift) take, unless ?xrlayers=1: with the
     // WebXR Layers path three.js stopped the page for 36 s and drew no frame (18 December 2026)
     const layers = typeof XRWebGLBinding !== 'undefined' && 'createProjectionLayer' in XRWebGLBinding.prototype;
