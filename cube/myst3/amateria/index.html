@@ -2102,6 +2102,9 @@ function findLoop(a) {                                   // the loop through a: 
 }
 function glideNext(f) { if (!cyc) return null; const i = cyc.indexOf(f); if (i < 0) return null; const t = cyc[(i + 1) % cyc.length]; return movesOut(f).find(s => s.to === t) || null; }
 let glideFrom = null, glideU = null;                   // glideFrom { t, yaw, pitch }: the view eased from where it was over 0.8 s; glideU the last loop position
+// t is by Glide's clock (vnow), as glideView's now is. The real clock runs ahead of it after a hitch or a hidden tab, and
+// the ease from a negative time overshoots: the view spun with the pitch at its limit (the maintainer, 21 December 2026:
+// "glide button tends to start me spinning fast looking right up at the sky")
 const GLIDE_W = 2.5, GLIDE_LEAD = 0.8;                   // the window and its lead, eye heights along the loop
 let glideLast = null, glideOff = 0, glideOffP = 0, glideT = null, glidePrevY = null, bankF = 0;
 function glideView(now) {                                // the view along the loop, at each draw; a drag adds an offset that eases back
@@ -2141,7 +2144,7 @@ function glideView(now) {                                // the view along the l
   if (!sw) return;
   let ty = H0 + sy / sw, tp = sp / sw;
   if (glideFrom) {
-    const e0 = Math.min(1, (now - glideFrom.t) / 800), e = e0 * e0 * (3 - 2 * e0), dy = ((ty - glideFrom.yaw) % 360 + 540) % 360 - 180;
+    const e0 = Math.min(1, Math.max(0, (now - glideFrom.t) / 800)), e = e0 * e0 * (3 - 2 * e0), dy = ((ty - glideFrom.yaw) % 360 + 540) % 360 - 180;
     ty = glideFrom.yaw + dy * e; tp = glideFrom.pitch + (tp - glideFrom.pitch) * e; if (e0 >= 1) glideFrom = null;
   }
   const dt = glideT === null ? 0 : Math.min(0.1, (now - glideT) / 1000); glideT = now;
@@ -2165,7 +2168,7 @@ function setGlide(b) {
   if (b) {
     if (!here) return; cyc = findLoop(here);
     if (!cyc) { status('glide: no loop of rendered walks through here', 3000); return; }
-    glideOn = true; glideU = null; glideLast = null; glideOff = glideOffP = 0; glideT = glidePrevY = null; bankF = 0; glideFrom = { t: performance.now(), yaw, pitch }; status(`glide: a loop of ${cyc.length} nodes`, 3000);
+    glideOn = true; glideU = null; glideLast = null; glideOff = glideOffP = 0; glideT = glidePrevY = null; bankF = 0; glideFrom = { t: vnow(), yaw, pitch }; status(`glide: a loop of ${cyc.length} nodes`, 3000);
   } else { glideOn = false; cyc = null; }
   document.getElementById('glidebtn').textContent = 'Glide: ' + (glideOn ? 'on' : 'off');
   useVersions(); setAuto(glideOn);
