@@ -686,7 +686,11 @@ function stepGo(needs) {
   const r = netRate(); if (!r) return false;
   return l[0] / r < 0.7 * needs.reduce((s, [, , lo, hi]) => s + hi - lo + 1, 0) / 28;
 }
-function stepShare(needs) { const l = stepLack(needs); return l && l[1] ? 1 - l[0] / l[1] : 0; }
+function stepShare(needs) {                              // with the bytes here of the pieces still coming
+  const id0 = needs[0][0], len0 = WN[id0] && WN[id0].length; if (wholeGot.has(id0) && len0) return Math.min(1, wholeGot.get(id0) / len0);
+  const l = stepLack(needs), inb = needs.reduce((a, [id]) => a + ((PART.get(id) || {}).inb || 0), 0);
+  return l && l[1] ? 1 - Math.max(0, l[0] - inb) / l[1] : 0;
+}
 function glideEnsure(id, back, lo, hi) {                // Glide: no gap of over two frames in what it plays from lo to hi (a walk
   // played over another stretch than the route planned, as when its corner was not yet here)
   if (PART.has(id) && !SRC.has(id)) wantFrames(id, framesOf(id, back, lo, hi, flowList && flowList[id] ? 2 : 1));
@@ -716,19 +720,55 @@ function moovOf(ab) {                                    // a walk's decoder con
     if (!done) no(new Error('no index in the first 64 KB'));
   });
 }
+// one file or range, tried three times. A try ends when no byte has come for STALL ms, and the next goes past the
+// browser's cache. A request that never ended kept its walk listed as under way, so it was never requested again and
+// "loading the walk ahead" stayed at 0% (the maintainer, 24 December 2026). onBytes(n): n more bytes here (less than 0:
+// a try's bytes given up). ac: an AbortController to stop it for good.
+const STALL = 8000;
+async function fetchBytes(url, headers, onBytes = () => {}, ac = null) {
+  for (let tries = 0; ; tries++) {
+    const c = new AbortController(), stop = () => c.abort(); let timer = setTimeout(stop, STALL), got = 0;
+    if (ac) { if (ac.signal.aborted) { clearTimeout(timer); throw new Error('stopped'); } ac.signal.addEventListener('abort', stop); }
+    try {
+      const r = await fetch(url, { headers, signal: c.signal, cache: tries ? 'no-store' : 'default' });
+      if (!r.ok) return { status: r.status, ok: false, ab: null };
+      const parts = [], rd = r.body.getReader();
+      for (;;) {
+        clearTimeout(timer); timer = setTimeout(stop, STALL);
+        const { done: end, value } = await rd.read(); if (end) break;
+        parts.push(value); got += value.byteLength; onBytes(value.byteLength);
+      }
+      const all = new Uint8Array(got); let o = 0; for (const x of parts) { all.set(x, o); o += x.byteLength; }
+      return { status: r.status, ok: true, ab: all.buffer };
+    } catch (e) {
+      onBytes(-got); if (tries >= 2 || (ac && ac.signal.aborted)) throw e;
+      console.warn('requested again:', url.slice(url.lastIndexOf('/') + 1), headers.Range || '', e.message);
+      await new Promise(ok => setTimeout(ok, 300 * (tries + 1)));
+    } finally { clearTimeout(timer); if (ac) ac.signal.removeEventListener('abort', stop); }
+  }
+}
+const wholeAC = new Map(), wholeGot = new Map();         // a walk being fetched whole: id -> its AbortController, id -> bytes here
+function dropWhole(first) {                              // as Glide starts: the walks being fetched whole stopped, except Glide's first and one a move waits for
+  queue = queue.filter(q => { const keep = !q.walk || q.part || q.id === first || waiters.has(q.id); if (!keep) total--; return keep; });
+  for (const [id, ac] of wholeAC) if (id !== first && !waiters.has(id)) ac.abort();
+}
+// Glide waits for a walk that is in the queue or under way: the others stop after the piece they are on, so the walk has
+// the whole connection (loadLimit is 1 then, so the loaders of the others end and do not take them up again)
+const waitedFirst = id => glideWaitFor !== null && id !== glideWaitFor && (inflight.has(glideWaitFor) || queue.some(q => q.id === glideWaitFor));
 async function loadPart(id) {
   await WNready;
   const url = MEDIA + `walks/${id}_key.mp4?n=${wn(id)}&l=${(WN[id] && WN[id].length) || 0}`;
   let s = PART.get(id);
   if (!s) {
-    const r = await fetch(url, { headers: { Range: 'bytes=0-65535' } }); if (!r.ok) throw new Error(id + ': ' + r.status);
-    const ab = await r.arrayBuffer(); bytes += ab.byteLength;
+    const r = await fetchBytes(url, { Range: 'bytes=0-65535' }); if (!r.ok) throw new Error(id + ': ' + r.status);
+    const ab = r.ab; bytes += ab.byteLength;
     if (r.status === 200) { SRC.set(id, await demux(ab)); PART.delete(id); partNeed.delete(id); return; }   // the whole file (no ranges served)
     const h = await moovOf(ab);
-    s = { part: true, config: h.config, samples: h.samples, req: new Set(partNeed.get(id) || []), fetching: new Set(), url };
+    s = { part: true, config: h.config, samples: h.samples, req: new Set(partNeed.get(id) || []), fetching: new Set(), inb: 0, url };   // inb: bytes here of pieces not yet whole
     PART.set(id, s);
   }
   for (;;) {
+    if (waitedFirst(id)) return;                         // the frames still needed stay in partNeed (loadAll queues them again)
     const need = partNeed.get(id); partNeed.delete(id);
     if (!need || !need.size) break;
     // neighboring frames in one request, in the order asked, at most 1 MB: a request's frames are usable only once all
@@ -744,10 +784,13 @@ async function loadPart(id) {
     let next = 0;
     try { await Promise.all([0, 1, 2].map(async () => {
       while (next < groups.length) {
-        const g = groups[next++]; let r = null; const t0 = performance.now();
-        for (let tries = 0; tries < 3 && !(r && r.ok); tries++) { if (tries) await new Promise(ok => setTimeout(ok, 300 * tries)); r = await fetch(url, { headers: { Range: `bytes=${g.start}-${g.end - 1}` }, signal: AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined }).catch(() => null); }   // tried three times, each given 20 s
-        if (!r || !r.ok) throw new Error(id + ': ' + (r ? r.status : 'no answer'));
-        const ab = await r.arrayBuffer(), base = r.status === 206 ? g.start : 0; bytes += ab.byteLength; rateLog.push([performance.now(), ab.byteLength, t0]);
+        if (waitedFirst(id)) {                           // the pieces not begun go back to partNeed
+          const n = partNeed.get(id) || new Set(); for (const g of groups.slice(next)) for (const i of g.ids) { n.add(i); s.fetching.delete(i); }
+          next = groups.length; if (n.size) partNeed.set(id, n); break;
+        }
+        const g = groups[next++], t0 = performance.now(), r = await fetchBytes(url, { Range: `bytes=${g.start}-${g.end - 1}` }, n => { s.inb += n; });
+        if (!r.ok) throw new Error(id + ': ' + r.status);
+        const ab = r.ab, base = r.status === 206 ? g.start : 0; s.inb -= ab.byteLength; bytes += ab.byteLength; rateLog.push([performance.now(), ab.byteLength, t0]);
         for (const i of g.ids) { s.samples[i].data = new Uint8Array(ab, s.samples[i].off - base, s.samples[i].size); s.fetching.delete(i); }
       }
     })); } finally { s.fetching.clear(); }
@@ -760,9 +803,12 @@ async function loadOne(item) {
   // a walk's address carries its frame count, so a walk made again (22 frames to 39) is never taken from a browser's
   // day-long copy of the old one under the same name (and its measured length, for one made again at the same count)
   await WNready;
-  const r = await fetch((/\.mp4$/.test(path) ? MEDIA : '') + path + (item.walk && !item.path ? `?n=${wn(item.id)}&l=${(WN[item.id] && WN[item.id].length) || 0}` : ''));
+  const ac = new AbortController(); if (item.walk) wholeAC.set(item.id, ac);
+  let r; try { r = await fetchBytes((/\.mp4$/.test(path) ? MEDIA : '') + path + (item.walk && !item.path ? `?n=${wn(item.id)}&l=${(WN[item.id] && WN[item.id].length) || 0}` : ''), {}, n => { if (item.walk) wholeGot.set(item.id, (wholeGot.get(item.id) || 0) + n); }, ac); }
+  catch (e) { if (!ac.signal.aborted) throw e; for (const w of waiters.get(item.id) || []) w(); waiters.delete(item.id); return; }
+  finally { if (wholeAC.get(item.id) === ac) { wholeAC.delete(item.id); wholeGot.delete(item.id); } }
   if (!r.ok) throw new Error(item.id + ': ' + r.status);
-  const ab = await r.arrayBuffer(); bytes += ab.byteLength;
+  const ab = r.ab; bytes += ab.byteLength;
   if (item.audio) { const c = audioCtx(); if (c) SOUNDS.set(item.id.slice(4), await c.decodeAudioData(ab)); return; }
   let src = null;
   if (wc) {
@@ -776,12 +822,12 @@ async function loadOne(item) {
 }
 // three at a time, but one in Glide on a connection under 6 MB a second (about 50 Mbit/s), so the frames of the step
 // ahead come first with the whole connection (on a fast one, one at a time held the walk playing behind the next)
-const loadLimit = () => { try { const r = netRate(); return glideOn && autoOn && r !== null && r < 6e6 ? 1 : 3; } catch (e) { return 3; } };   // (3 before Glide's flags are declared)
+const loadLimit = () => { if (glideWaitFor !== null) return 1; try { const r = netRate(); return glideOn && autoOn && r !== null && r < 6e6 ? 1 : 3; } catch (e) { return 3; } };   // (3 before Glide's flags are declared)
 function loadAll() {
   while (running < loadLimit() && queue.length) {
     running++;
     (async () => { while (queue.length && running <= loadLimit()) { const it = queue.shift(); inflight.add(it.id); try { await loadOne(it); keepFew(it.id); } catch (e) { console.error(e); for (const r of waiters.get(it.id) || []) r(); waiters.delete(it.id); } inflight.delete(it.id); done++;
-      if (it.part && partNeed.has(it.id) && partNeed.get(it.id).size) { queue.unshift({ id: it.id, walk: true, part: true }); total++; }   // frames requested while this fetch ended
+      if (it.part && partNeed.has(it.id) && partNeed.get(it.id).size && !queue.some(q => q.id === it.id)) { queue[waitedFirst(it.id) ? 'push' : 'unshift']({ id: it.id, walk: true, part: true }); total++; }   // frames requested while this fetch ended
       loadEl.textContent = `walks loaded ${done} of ${total} asked for (${Math.round(bytes / 1048576)} MB); ${WALKVIDS.length} of 156 rendered so far`;
       loadingText = queue.length || inflight.size ? 'loading the walks from here' : '';
       if (performance.now() >= statusUntil) { if (loadingText) status(loadingText); else document.getElementById('status').style.opacity = 0; } }
@@ -933,12 +979,12 @@ async function move(s, from, rg) {
   if (glideOn && autoOn && WJ[w[0]] && WJ[w[0]].st && !SRC.has(w[0])) {   // Glide: the walk's first frames from lo0 on
     const nd = [[w[0], w[2], lo0, wn(w[0]) - 1]];
     if (!stepGo(nd)) {
-      busyEl.style.display = 'block'; busyEl.textContent = 'loading the walk ahead…'; glideWant(); wantFrames(w[0], framesOf(w[0], w[2], lo0, Math.min(wn(w[0]) - 1, lo0 + 4), 1));
-      glideWaitFor = w[0]; let asked = performance.now();
+      busyEl.style.display = 'block'; busyEl.textContent = 'loading the walk ahead…'; glideWaitFor = w[0]; glideWant(); wantFrames(w[0], framesOf(w[0], w[2], lo0, Math.min(wn(w[0]) - 1, lo0 + 4), 1));
+      let asked = performance.now();
       await until(() => {                                // asked for again each second, in case a fetch failed
-        if (performance.now() - asked > 1000) { asked = performance.now(); glideWant(); wantFrames(w[0], framesOf(w[0], w[2], lo0, Math.min(wn(w[0]) - 1, lo0 + 4), 1)); }
+        if (performance.now() - asked > 1000) { asked = performance.now(); glideWant(); wantFrames(w[0], [...framesOf(w[0], w[2], lo0, Math.min(wn(w[0]) - 1, lo0 + 4), 1), ...((PART.get(w[0]) || {}).req || [])]); }
         busyEl.textContent = `loading the walk ahead… ${Math.round(100 * stepShare(nd))}%`; return !glideOn || stepGo(nd); }, 120000);
-      glideWaitFor = null; busyEl.style.display = 'none';
+      glideWaitFor = null; busyEl.style.display = 'none'; loadAll();
       if (!gsrc(w[0])) { busy = false; return go(b); }
     }
   } else if (!SRC.has(w[0])) { busyEl.style.display = 'block'; busyEl.textContent = 'loading this walk…'; want(w[0]); await whenLoaded(w[0]); busyEl.style.display = 'none'; if (!SRC.has(w[0])) { busy = false; return go(b); } }   // a walk that would not load: the fade
@@ -2171,7 +2217,7 @@ function setGlide(b) {
     glideOn = true; glideU = null; glideLast = null; glideOff = glideOffP = 0; glideT = glidePrevY = null; bankF = 0; glideFrom = { t: vnow(), yaw, pitch }; status(`glide: a loop of ${cyc.length} nodes`, 3000);
   } else { glideOn = false; cyc = null; }
   document.getElementById('glidebtn').textContent = 'Glide: ' + (glideOn ? 'on' : 'off');
-  useVersions(); setAuto(glideOn);
+  useVersions(); if (glideOn) { const s = glideNext(here), w = s && walkFor(here, s.to); dropWhole(w && w[0]); } setAuto(glideOn);
 }
 document.getElementById('glidebtn').onclick = () => setGlide(!glideOn);
 const AU = { ctx: null, on: localStorage.getItem('amatSound') !== 'off', music: localStorage.getItem('amatMusic') !== 'off', S: null, buf: new Map(), loops: new Map(), node: null, cue: null, cueAt: 0, cueLast: 0, M: null };
