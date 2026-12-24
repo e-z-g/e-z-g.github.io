@@ -706,7 +706,19 @@ function wantFrames(id, files) {                         // Glide: these frames 
   const q = queue.findIndex(x => x.id === id); if (q >= 0) queue.splice(q, 1); else total++;
   queue.unshift({ id, walk: true, part: true }); loadAll();
 }
-function moovOf(ab) {                                    // a walk's decoder config and each frame's place, from its index
+// where a file's index (moov) starts, from its first bytes: 0 if whole in them, else its place in the file, which is the
+// end in the lighter copies (_73p: index after the frames). Glide looked only in the first 64 KB, so with "Phone display"
+// on every walk failed and "loading the walk ahead" stayed at 0% (the maintainer, 24 December 2026)
+function moovAt(ab) {
+  const v = new DataView(ab); let o = 0;
+  while (o + 16 <= ab.byteLength) {
+    let n = v.getUint32(o); const type = v.getUint32(o + 4); if (n === 1) n = Number(v.getBigUint64(o + 8));
+    if (type === 0x6d6f6f76) return o + n <= ab.byteLength ? 0 : o;
+    if (n < 8) break; o += n;
+  }
+  return o;
+}
+function moovOf(ab, tail = null, at = 0) {               // a walk's decoder config and each frame's place, from its index (tail: the bytes from at on, where the index is there)
   return new Promise((ok, no) => {
     const f = MP4Box.createFile(); let done = false;
     f.onError = e => no(new Error(String(e)));
@@ -716,8 +728,8 @@ function moovOf(ab) {                                    // a walk's decoder con
       for (const e of trak.mdia.minf.stbl.stsd.entries) { const b = e.avcC || e.hvcC; if (b) { const st = new DataStream(undefined, 0, DataStream.BIG_ENDIAN); b.write(st); description = new Uint8Array(st.buffer, 8); } }
       ok({ config: { codec: tr.codec, codedWidth: tr.video.width, codedHeight: tr.video.height, description }, samples: trak.samples.map(x => ({ off: x.offset, size: x.size, key: x.is_sync, data: null })) });
     };
-    ab.fileStart = 0; f.appendBuffer(ab); f.flush();
-    if (!done) no(new Error('no index in the first 64 KB'));
+    ab.fileStart = 0; f.appendBuffer(ab); if (tail) { tail.fileStart = at; f.appendBuffer(tail); } f.flush();
+    if (!done) no(new Error('no index found'));
   });
 }
 // one file or range, tried three times. A try ends when no byte has come for STALL ms, and the next goes past the
@@ -763,7 +775,9 @@ async function loadPart(id) {
     const r = await fetchBytes(url, { Range: 'bytes=0-65535' }); if (!r.ok) throw new Error(id + ': ' + r.status);
     const ab = r.ab; bytes += ab.byteLength;
     if (r.status === 200) { SRC.set(id, await demux(ab)); PART.delete(id); partNeed.delete(id); return; }   // the whole file (no ranges served)
-    const h = await moovOf(ab);
+    const at = moovAt(ab); let tail = null;
+    if (at) { const q = await fetchBytes(url, { Range: `bytes=${at}-` }); if (q.status !== 206) throw new Error(id + ': index ' + q.status); tail = q.ab; bytes += tail.byteLength; }
+    const h = await moovOf(ab, tail, at);
     s = { part: true, config: h.config, samples: h.samples, req: new Set(partNeed.get(id) || []), fetching: new Set(), inb: 0, url };   // inb: bytes here of pieces not yet whole
     PART.set(id, s);
   }
