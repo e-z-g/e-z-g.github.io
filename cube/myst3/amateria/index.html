@@ -497,17 +497,17 @@ function render() {
 // and only a handful of frames sit on the graphics card. Close-ups (640x360) are decoded whole as they load.
 // Where WebCodecs is missing, each walk's frames are decoded by seeking a video element, as the walk viewer does.
 // Glide at half the walking speed chosen (the maintainer, 17 December 2026: Glide's pace "way too fast")
-const GLIDE_PACE = 0.5;
+const GLIDE_PACE = 0.8;                                  // of the walking speed (half until the maintainer, 26 December 2026: everything feels slow)
 // Glide's pace by the picture as well as the ground (the maintainer, 26 December 2026: "the glide speed is quite
 // inconsistent", the first stretch very slow). At one speed over the ground the picture moved 1.3 degrees a second on the
-// open bridge and 8 on a typical walk. pace.json (glide_pace_make.py): a walk -> what its speed is multiplied by at its
-// first node, its middle and its last node, eased between; walks that meet at a node share the node's. ?even=0: without it.
+// open bridge and 8 on a typical walk. pace.json (glide_pace_make.py): a walk -> what its speed is multiplied by at places
+// evenly along it, straight between them. A corner goes from the one walk's to the other's. ?even=0: without it.
 let PACES = {}; if (new URLSearchParams(location.search).get('even') !== '0') fetch('pace.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => { PACES = j; }).catch(() => {});
-function paceMul(p, x) { const f = x < 0.5 ? 0 : 1, t = 2 * x - f, e = t * t * (3 - 2 * t), a = Math.log(p[f]), b = Math.log(p[f + 1]); return Math.exp(a + (b - a) * e); }
-function paceOf(id) {                                    // the three multipliers of a walk, or of a corner from the walks it joins; null for none
+function paceMul(p, x) { const y = Math.min(1, Math.max(0, x)) * (p.length - 1), i = Math.min(p.length - 2, Math.floor(y)); return Math.exp(Math.log(p[i]) + (Math.log(p[i + 1]) - Math.log(p[i])) * (y - i)); }
+function paceOf(id) {                                    // the multipliers along a walk, or along a corner from the walks it joins; null for none
   const e = WJ[id]; if (!e || !e.key) return PACES[id.replace(/_73p?$/, '')] || null;
   const [a, n, b] = e.key.split('>'), wa = walkFor(a, n), wb = walkFor(n, b), pa = wa && paceOf(wa[0]), pb = wb && paceOf(wb[0]); if (!pa || !pb) return null;
-  const m0 = paceMul(wa[2] ? [...pa].reverse() : pa, e.fin), m1 = paceMul(wb[2] ? [...pb].reverse() : pb, e.fout); return [m0, Math.sqrt(m0 * m1), m1];
+  const m0 = paceMul(wa[2] ? [...pa].reverse() : pa, e.fin), m1 = paceMul(wb[2] ? [...pb].reverse() : pb, e.fout); return [m0, m1];
 }
 let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS = 36; let DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 48 very fast (60 until the maintainer found it too fast), 36 fast, 20 medium, 15 slow; fast was 24 until the maintainer, 1 December 2026: make fast faster); walks without frame times play at VFPS, the view capped at DFPS
 // Glide by optical flow (the maintainer, 17 December 2026, Glide's blur showed ghosts, not motion blur). For a walk or
@@ -854,7 +854,9 @@ async function loadOne(item) {
 // three at a time, but one in Glide on a connection under 6 MB a second (about 50 Mbit/s), so the frames of the step
 // ahead come first with the whole connection (on a fast one, one at a time held the walk playing behind the next)
 const loadLimit = () => { if (glideWaitFor !== null) return 1; try { const r = netRate(); return glideOn && autoOn && r !== null && r < 6e6 ? 1 : 3; } catch (e) { return 3; } };   // (3 before Glide's flags are declared)
+let holdLoad = false;                                    // glideWant: the whole route queued before any of it starts
 function loadAll() {
+  if (holdLoad) return;
   while (running < loadLimit() && queue.length) {
     running++;
     (async () => { while (queue.length && running <= loadLimit()) { const it = queue.shift(); inflight.add(it.id); try { await loadOne(it); keepFew(it.id); } catch (e) { console.error(e); for (const r of waiters.get(it.id) || []) r(); waiters.delete(it.id); } inflight.delete(it.id); done++;
@@ -1959,9 +1961,11 @@ function glideNeeds() {
 function glideWant() {                                   // the route's frames asked for, the first step first
   routeNeeds = glideNeeds();
   const behind = !!walking && !(routeNeeds[0] || []).every(needReady);   // the next step not here while one plays: every other frame
-  for (let i = routeNeeds.length - 1; i >= 0; i--) for (const nd of [...routeNeeds[i]].reverse()) {
+  holdLoad = true;                                       // queued last step first, so the next step is at the front: started one by one, the farthest came first
+  try { for (let i = routeNeeds.length - 1; i >= 0; i--) for (const nd of [...routeNeeds[i]].reverse()) {
     const [id, back, lo, hi] = nd; wantFrames(id, framesOf(id, back, lo, hi, behind && flowList && flowList[id] ? 2 : 1));
-  }
+  } } finally { holdLoad = false; }
+  loadAll();
 }
 function glideRate() {                                   // Glide's clock: slower while the next steps are still loading
   if (!routeNeeds.length) return 1;
@@ -1971,7 +1975,7 @@ function glideRate() {                                   // Glide's clock: slowe
   // slower only where the frames still missing will not be here in time at the measured rate (the maintainer, 26 December
   // 2026: the first stretch very slow. It ran at half speed for any frame missing, with many seconds still to play)
   const w = walking, left = w && w.T && w.t0 !== null && vClock !== null ? w.T[w.T.length - 1] - (vClock - w.t0) : 0, r = netRate();
-  const inTime = (needs, ms) => { const l = stepLack(needs); return l && r ? l[0] / r * 1000 < 0.7 * ms : ms > 4000; };
+  const inTime = (needs, ms) => { const l = stepLack(needs); return l && r ? l[0] / r * 1000 < 0.85 * ms : ms > 1500; };   // (not known yet: in time until 1.5 s are left)
   if (!a) return inTime(routeNeeds[0], left) ? 1 : 0.5;
   return inTime(routeNeeds[1], left + 1500) ? 1 : 0.8;
 }
@@ -2248,7 +2252,7 @@ function glideView(now) {                                // the view along the l
     wmat.uniforms.yblur.value = Math.max(-0.04, Math.min(0.04, rate / 30 * Math.PI / 180));   // motion blur: the turn in a 30th of a second
   }
   if (du !== null && dt > 0 && du >= 0 && du < 1) glideV += (Math.min(2, du / dt) - glideV) * Math.min(1, dt / 0.3);   // eye heights a second
-  wmat.uniforms.mblur.value = 0.03 * glideV; wmat.uniforms.fdir.value = walking && walking.back ? -1 : 1;   // and the travel: 0.03 radian a second at 1 eye height a second
+  wmat.uniforms.mblur.value = 0.03 * Math.min(0.9, glideV); wmat.uniforms.fdir.value = walking && walking.back ? -1 : 1;   // and the travel: 0.03 radian a second at 1 eye height a second
   glidePrevY = ty; roll = bankF;
   yaw = ty + glideOff; pitch = Math.max(-89, Math.min(89, tp + glideOffP)); glideLast = { yaw, pitch };
 }
@@ -2398,6 +2402,27 @@ function auStart() {                                     // on the first click o
   go();
 }
 addEventListener('pointerdown', auStart, true); addEventListener('keydown', auStart, true);
+// On a phone the sound stops while the page is out of view: another tab, another app or the screen off (the maintainer, 26
+// December 2026). The music, the loops and any movie are held there and go on from the same place when the page is back.
+if (PHONE || matchMedia('(pointer: coarse)').matches) {
+  const live = new Set(), held = new Set(), play = HTMLMediaElement.prototype.play;   // the videos playing with sound; those held
+  HTMLMediaElement.prototype.play = function () {
+    if (!live.has(this)) { live.add(this); for (const ev of ['ended', 'emptied', 'error']) this.addEventListener(ev, () => { live.delete(this); held.delete(this); }, { once: true }); }
+    return play.call(this);
+  };
+  const wake = () => {
+    if (document.hidden) return;
+    if (AU.ctx && AU.on && AU.ctx.state !== 'running') AU.ctx.resume().catch(() => {});
+    for (const v of held) play.call(v).catch(() => {}); held.clear();
+  };
+  const hush = () => {
+    for (const c of [AU.ctx, actx]) if (c && c.state === 'running') c.suspend().catch(() => {});
+    for (const v of live) if (!v.paused && !v.muted) { held.add(v); v.pause(); }
+  };
+  document.addEventListener('visibilitychange', () => document.hidden ? hush() : wake());
+  addEventListener('pagehide', hush); addEventListener('pageshow', wake);
+  addEventListener('pointerdown', wake, true);           // iOS may refuse the sound until a touch
+}
 { let last = performance.now();
   const tick = () => {
     const now = performance.now(), dt = Math.min(0.5, (now - last) / 1000); last = now;
@@ -3129,6 +3154,7 @@ let CMP = null, cmpOn = (localStorage.getItem('amatFrames') ?? '73') === '73'; c
 const showCmp = () => { if (CMP) cmpBtn.textContent = `${CMP.name}: ${cmpOn || glideOn ? CMP.b : CMP.a}${glideOn && !cmpOn ? ' (glide)' : ''} (${Object.keys(CMP.walks).length} walks)`; };
 fetch(MEDIA + 'walks/compare.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => {
   if (!j || !j.walks || !Object.keys(j.walks).length) return;
+  for (const [id, e] of Object.entries(j.walks)) if (e.bad) delete j.walks[id];   // a 73-frame render set aside for a fault (its reason in 'bad'): the 39-frame one plays, in Glide too
   CMP = j; for (const [id, e] of Object.entries(j.walks)) { WJ[id + j.suffix] = { ...WJ[id], ...e }; if (e.pl) WJ[id + j.suffix + 'p'] = { ...WJ[id], ...e, length: e.pl }; }
   cmpBtn.style.display = ''; if (glideOn || cmpOn) useVersions(); else showCmp();
 }).catch(() => {});
