@@ -498,6 +498,17 @@ function render() {
 // Where WebCodecs is missing, each walk's frames are decoded by seeking a video element, as the walk viewer does.
 // Glide at half the walking speed chosen (the maintainer, 17 December 2026: Glide's pace "way too fast")
 const GLIDE_PACE = 0.5;
+// Glide's pace by the picture as well as the ground (the maintainer, 26 December 2026: "the glide speed is quite
+// inconsistent", the first stretch very slow). At one speed over the ground the picture moved 1.3 degrees a second on the
+// open bridge and 8 on a typical walk. pace.json (glide_pace_make.py): a walk -> what its speed is multiplied by at its
+// first node, its middle and its last node, eased between; walks that meet at a node share the node's. ?even=0: without it.
+let PACES = {}; if (new URLSearchParams(location.search).get('even') !== '0') fetch('pace.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => { PACES = j; }).catch(() => {});
+function paceMul(p, x) { const f = x < 0.5 ? 0 : 1, t = 2 * x - f, e = t * t * (3 - 2 * t), a = Math.log(p[f]), b = Math.log(p[f + 1]); return Math.exp(a + (b - a) * e); }
+function paceOf(id) {                                    // the three multipliers of a walk, or of a corner from the walks it joins; null for none
+  const e = WJ[id]; if (!e || !e.key) return PACES[id.replace(/_73p?$/, '')] || null;
+  const [a, n, b] = e.key.split('>'), wa = walkFor(a, n), wb = walkFor(n, b), pa = wa && paceOf(wa[0]), pb = wb && paceOf(wb[0]); if (!pa || !pb) return null;
+  const m0 = paceMul(wa[2] ? [...pa].reverse() : pa, e.fin), m1 = paceMul(wb[2] ? [...pb].reverse() : pb, e.fout); return [m0, Math.sqrt(m0 * m1), m1];
+}
 let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS = 36; let DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 48 very fast (60 until the maintainer found it too fast), 36 fast, 20 medium, 15 slow; fast was 24 until the maintainer, 1 December 2026: make fast faster); walks without frame times play at VFPS, the view capped at DFPS
 // Glide by optical flow (the maintainer, 17 December 2026, Glide's blur showed ghosts, not motion blur). For a walk or
 // corner with a flow atlas (flow_interp/flow_walk.py, walks/<id>_flow.webp, listed in walks/flow.json) the shader moves
@@ -576,7 +587,9 @@ function walkPlan(id, n, back, lo = 0, hi = n - 1) {   // lo, hi: play-order fra
   for (let k = lo + 1; k < hi; k++) if (use(k) && T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
   if (idx.length > 1 && T[hi] - T[idx[idx.length - 1]] < gap / 2) idx.pop();
   idx.push(hi);
-  return { idx, T: idx.map(k => T[k] - T[lo]), key: idx.join(','), fr: [T[lo] / T[n - 1], T[hi] / T[n - 1]] };   // fr: how far along the walk the two cuts are
+  const st = WJ[id].stc || WJ[id].st, X = k => back ? 1 - st[n - 1 - k] : st[k], x0 = X(lo), x1 = X(hi);   // the share of the way at a frame
+  // fr: how far along the walk the two cuts are; X: each frame's share of the way between them
+  return { idx, T: idx.map(k => T[k] - T[lo]), X: idx.map(k => x1 > x0 ? (X(k) - x0) / (x1 - x0) : 0), key: idx.join(','), fr: [x0, x1] };
 }
 // a corner timed by the stretch of the two walks it plays in place of, at the walks' pace (the maintainer, 17 December
 // 2026: Glide's pace too fast and jumpy at the nodes). Six corners on MACA's ring list a length 0.43 to 0.75 of that
@@ -591,7 +604,11 @@ function walkTimes(id, n, back) {                       // ms from a walk's star
   const e = WJ[id];
   if (!e || !e.st || e.st.length !== n || !e.len) return null;
   const D = (glideOn ? cornerLen(e) / (0.045 * VFPS * GLIDE_PACE) : Math.min(e.len / (0.045 * VFPS * speedMul), (n - 1) / (15 * speedMul))) * 1000;   // speedMul: a zip's fast-forward
-  const st = e.stc || (e.stc = stCapped(e.st));
+  const st = e.stc || (e.stc = stCapped(e.st)), pm = glideOn ? paceOf(id) : null;
+  if (pm) {                                              // each step's time by the pace there
+    const t = [0]; for (let k = 1; k < n; k++) t.push(t[k - 1] + (st[k] - st[k - 1]) * D / paceMul(pm, Math.min(1, Math.max(0, (st[k] + st[k - 1]) / 2))));
+    return back ? t.map((x, k) => t[n - 1] - t[n - 1 - k]) : t;
+  }
   return back ? st.map((x, k) => (1 - st[n - 1 - k]) * D) : st.map(x => x * D);
 }
 // a frame's time is its share of the way, but no step takes over twice the median step's time (the maintainer, 17
@@ -1008,7 +1025,7 @@ async function move(s, from, rg) {
   const plan = walkPlan(w[0], wn(w[0]), w[2], cr.lo, cr.hi), pp = takePre(w[0], rg, w[2], plan), p = pp || player(gsrc(w[0]), w[2], wn(w[0]), rg, plan && plan.idx);
   walking = { p, to: b, leaveShuts, heading: w[1], k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: w[0], back: w[2], prepared: !!pp, wx: w[3], wy: w[4], quat: w[5] ? quatOf(w[1], w[5]) : null };   // a climb: the sphere turned onto its pitch too
   keepFew(w[0]); walking.T = plan ? plan.T : null; walking.oneEach = !!(plan && plan.oneEach);
-  walking.cornerNext = cr.corner; walking.ux = plan && plan.fr ? plan.fr : [0, 1];
+  walking.cornerNext = cr.corner; walking.ux = plan && plan.fr ? plan.fr : [0, 1]; walking.X = plan ? plan.X : null;
 }
 function flowSet(w, a, b, dt) {                         // the shader's flow between the file's frames a and b, shown dt ms apart
   const f = FLOW_ON ? flowFor(w.vid) : null, s = Math.abs(b - a), u = wmat.uniforms;
@@ -1950,7 +1967,13 @@ function glideRate() {                                   // Glide's clock: slowe
   if (!routeNeeds.length) return 1;
   const a = routeNeeds[0].every(needReady), b = !routeNeeds[1] || routeNeeds[1].every(needReady), t = performance.now();
   if (!(a && b) && !queue.length && !inflight.size && t - glideAsked > 500) { glideAsked = t; glideWant(); }   // frames lost to a failed fetch: requested again
-  return a ? (b ? 1 : 0.8) : 0.5;
+  if (a && b) return 1;
+  // slower only where the frames still missing will not be here in time at the measured rate (the maintainer, 26 December
+  // 2026: the first stretch very slow. It ran at half speed for any frame missing, with many seconds still to play)
+  const w = walking, left = w && w.T && w.t0 !== null && vClock !== null ? w.T[w.T.length - 1] - (vClock - w.t0) : 0, r = netRate();
+  const inTime = (needs, ms) => { const l = stepLack(needs); return l && r ? l[0] / r * 1000 < 0.7 * ms : ms > 4000; };
+  if (!a) return inTime(routeNeeds[0], left) ? 1 : 0.5;
+  return inTime(routeNeeds[1], left + 1500) ? 1 : 0.8;
 }
 // Glide's clock (the maintainer, 17 December 2026): the walks are timed by it, and it runs at half speed while the next
 // step is still loading, so Glide slows in place of stopping at a node. Out of Glide it runs at the real rate.
@@ -2067,7 +2090,7 @@ function cornerHandoff(w) {                              // the walk in at its c
   const L = { t: Math.round(performance.now()), from: w.vid, to: b, dy: 0, handoff: true, corner: c.id }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
   walking = { p: pp || player(gsrc(c.id), c.back, c.n, rg, plan && plan.idx), to: b, leaveShuts: false, heading: c.h, k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: c.id, back: c.back, prepared: !!pp,
     quat: c.p ? quatOf(c.h, c.p) : null, corner: c, ux: [c.fin, 1 + c.fout] };
-  walking.T = plan ? plan.T : null; keepFew(c.id);
+  walking.T = plan ? plan.T : null; walking.X = plan ? plan.X : null; keepFew(c.id);
   go(b, true, false).then(() => { if (walking && cubeNow()) cubeNow().visible = false; autoWant(); });
   swing(walking, 0, 0, false);                           // the walk out readied while the corner plays
   return true;
@@ -2166,6 +2189,7 @@ let glideFrom = null, glideU = null;                   // glideFrom { t, yaw, pi
 // the ease from a negative time overshoots: the view spun with the pitch at its limit (the maintainer, 21 December 2026:
 // "glide button tends to start me spinning fast looking right up at the sky")
 const GLIDE_W = 2.5, GLIDE_LEAD = 0.8;                   // the window and its lead, eye heights along the loop
+let glideV = 0;                                          // Glide's speed over the ground, smoothed, for the travel's blur
 let glideLast = null, glideOff = 0, glideOffP = 0, glideT = null, glidePrevY = null, bankF = 0;
 function glideView(now) {                                // the view along the loop, at each draw; a drag adds an offset that eases back
   if (!glideOn || !cyc) { if (roll) roll = 0; glideLast = null; wmat.uniforms.mblur.value = 0; wmat.uniforms.yblur.value = 0; return; }
@@ -2178,7 +2202,11 @@ function glideView(now) {                                // the view along the l
   if (w && w.to && cyc.includes(w.to)) {
     const i = (cyc.indexOf(w.to) - 1 + L) % L; let f = 0;
     if (w.t0 !== null) {
-      if (w.T) f = Math.min(w.ux && w.ux[1] < 1 || w.corner ? 1 : 1.3, Math.max(0, (now - w.t0) / w.T[w.T.length - 1]));   // past 1 through the last frame's hold, so the position does not stop at a node (a cut walk or a corner hands on at 1)
+      if (w.T) {                                         // past 1 through the last frame's hold, so the position does not stop at a node (a cut walk or a corner hands on at 1)
+        const T = w.T, X = w.X, n = T.length - 1, t = Math.max(0, now - w.t0), top = w.ux && w.ux[1] < 1 || w.corner ? 1 : 1.3;
+        if (!X || n < 1) f = Math.min(top, t / T[n]);
+        else { let k = 0; while (k < n - 1 && T[k + 1] <= t) k++; f = Math.min(top, X[k] + (X[k + 1] - X[k]) * (t - T[k]) / Math.max(1, T[k + 1] - T[k])); }
+      }
       else { const N = w.p.n - 1; f = Math.min(1, (Math.max(0, w.k) + (w.k < N ? Math.min(1, (now - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0)) / N); }
     }
     const x = w.ux ? w.ux[0] + f * (w.ux[1] - w.ux[0]) : f, j = Math.floor(x), i2 = (i + j) % L, fx = x - j;   // a corner runs from the walk in to the walk out
@@ -2186,7 +2214,7 @@ function glideView(now) {                                // the view along the l
   } else if (glideU !== null) u = glideU;               // between walks (a hand-off waiting): held where the last walk ended
   else if (here && cyc.includes(here)) u = D[cyc.indexOf(here)];
   if (u === null) return;
-  glideU = u;
+  const du = glideU === null ? null : u - glideU; glideU = u;
   const at = x => { x = ((x % tot) + tot) % tot; let i = 0; while (i < L - 1 && D[i + 1] <= x) i++; return step(i); };
   const s0 = at(u); if (!s0) return;
   // the headings averaged over a Hann window GLIDE_W eye heights wide centred GLIDE_LEAD ahead, integrated exactly over
@@ -2219,7 +2247,8 @@ function glideView(now) {                                // the view along the l
     bankF += (want - bankF) * Math.min(1, dt / 0.3);
     wmat.uniforms.yblur.value = Math.max(-0.04, Math.min(0.04, rate / 30 * Math.PI / 180));   // motion blur: the turn in a 30th of a second
   }
-  wmat.uniforms.mblur.value = 0.03 * 0.045 * VFPS * GLIDE_PACE; wmat.uniforms.fdir.value = walking && walking.back ? -1 : 1;   // and the travel: 0.03 radian a second at 1 eye height a second
+  if (du !== null && dt > 0 && du >= 0 && du < 1) glideV += (Math.min(2, du / dt) - glideV) * Math.min(1, dt / 0.3);   // eye heights a second
+  wmat.uniforms.mblur.value = 0.03 * glideV; wmat.uniforms.fdir.value = walking && walking.back ? -1 : 1;   // and the travel: 0.03 radian a second at 1 eye height a second
   glidePrevY = ty; roll = bankF;
   yaw = ty + glideOff; pitch = Math.max(-89, Math.min(89, tp + glideOffP)); glideLast = { yaw, pitch };
 }
