@@ -399,7 +399,7 @@ const sOf = f => lens === 'stereo' ? (f <= 120 ? 1 + (t => t * t * (3 - 2 * t))(
 const lensFrom = () => lens === 'plain' ? 120 : 60;      // the width above which the view is drawn through the lens
 function look() {
   camera.aspect = frame16() ? 16 / 9 : innerWidth / innerHeight;
-  const d = new THREE.Vector3(...dirOf(pitch, yaw).toArray()); d.x = -d.x;
+  const d = new THREE.Vector3(...dirOf(Math.max(-89, Math.min(89, pitch - bobD)), yaw + bobR).toArray()); d.x = -d.x;   // bobD, bobR: Glide's steady view turned with the clips' bob
   camera.lookAt(d); if (roll) camera.rotateZ(-roll * Math.PI / 180); camera.fov = (closing || inClose) ? Math.min(fov, 170) : Math.min(fov, 120); camera.updateProjectionMatrix();
   const ft = `${Math.round(fov)}°` + (fish() ? (lens === 'panini' ? ' Panini' : fov > 120 ? ' fisheye' : ' stereographic') : '');
   if (ft !== fovShown) { if (fovShown !== null) status(ft, 1500); fovShown = ft; document.getElementById('fovtxt').textContent = 'view ' + ft; }
@@ -468,8 +468,8 @@ const fishScene = new THREE.Scene(), fishCam = new THREE.OrthographicCamera(-1, 
 fishScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), fishMat));
 // the steady view's frame (the maintainer, 27 December 2026: "stabilization ... to make a fixed 16:9 frame have good motion
 // stabilization as it goes through"): [x, y, w, h], the largest 16:9 in the window, or null
-let framed = false, steadyOn = new URLSearchParams(location.search).has('steady') || localStorage.getItem('amatSteady') === 'on';
-const frame16 = () => { if (!steadyOn || !glideOn || closing || inClose || mbox || cuRect) return null; const w = Math.min(innerWidth, innerHeight * 16 / 9), h = w * 9 / 16; return [(innerWidth - w) / 2, (innerHeight - h) / 2, w, h]; };
+let framed = false, steadyOn = new URLSearchParams(location.search).has('steady') || (localStorage.getItem('amatSteady2') ?? (PHONE ? 'off' : 'on')) === 'on';
+const frame16 = () => { if (!steadyOn || !glideOn || closing || inClose || mbox || cuRect || renderer.xr.isPresenting) return null; const w = Math.min(innerWidth, innerHeight * 16 / 9), h = w * 9 / 16; return [(innerWidth - w) / 2, (innerHeight - h) / 2, w, h]; };
 function render() {
   if (renderer.xr.isPresenting || VRDRAW) { vrDraw(); return; }   // ?vrdraw=1: the VR drawing on the screen, to check it without a headset   // VR: the view on the grounded sphere, for each eye
   if (VW.mode !== 'nodes' && vwDraw()) return;
@@ -1619,6 +1619,7 @@ renderer.setAnimationLoop((tx, xrFrame) => {
   if (xrFrame) vrFollow(xrFrame);
   if (cap && !renderer.xr.isPresenting) { const slot = Math.floor(t * DFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
   stepClose(t); stepWalk(vnow(glideOn && !xrFrame ? tx : t), ticks); stepDoor(t); stepWoman(); stepLoops(); stepMBox(t); showHeading();
+  bobStep(vnow(glideOn && !xrFrame ? tx : t));
   if (!closing && !inClose && !mbox) look();
   if (fading) {
     const f = Math.min(1, (performance.now() - fading.t0) / 350);
@@ -2249,6 +2250,72 @@ function steadyPlan(step) {
   const S = { n, yaw: [], pitch: [], all, v: VFPS, way: H, T, near: H.map((h, g) => at(near, T[g], net)) }; for (let g = 0; g <= n + 1; g++) { const t = (g <= n ? T[g] : T[n] + T[1]) + STEADY_LEAD; S.yaw.push(at(sy, t, net)); S.pitch.push(at(sp, t, 0)); }
   return cyc.S = S;
 }
+// the picture's bob and sway, taken out of the steady view (the maintainer, 27 December 2026: "Just so much bouncing
+// around as I go still"). still.bin (glide_still_make.py): how far the picture moves, down and to the right, at each step
+// of a clip, in 12 directions round it. bobPlan sums it along the loop as it plays (walks cut at their corners), looking
+// where the view will look, averages that over BOB_S seconds, and the view turns by the difference, so what it looks at
+// moves only as the average does: a wall passed at a corner no longer throws the view aside. At each draw the turn
+// follows the frame on show exactly and is drawn toward the plan, so a clip played otherwise than planned (a corner not
+// loaded in time) makes no jump. ?bob=0 leaves it out
+let STILL = null, bobD = 0, bobR = 0, bobAt = null; const BOB = +(new URLSearchParams(location.search).get('bob') ?? 1), BOB_S = 0.8;
+if (BOB) fetch('still.bin', { cache: 'no-cache' }).then(r => r.ok ? r.arrayBuffer() : null).then(b => {
+  if (!b) return; const u = new Uint8Array(b), e = u.indexOf(10), h = JSON.parse(new TextDecoder().decode(u.subarray(0, e))), v = new Int8Array(b, e + 1), o = {}; let p = 0;
+  for (const [id, n] of h.clips) {                       // the steps summed: id -> [direction][down, right][frame], degrees
+    o[id] = []; for (let a = 0; a < h.az; a++) { o[id].push([0, 1].map(() => { const c = new Float32Array(n); for (let k = 1; k < n; k++) c[k] = c[k - 1] + v[p++] / 100; return c; })); } }
+  STILL = o; if (cyc) cyc.B = null;
+}).catch(() => {});
+const bobHead = id => { if (WJ[id].key) return WJ[id].h; const w = WALKVIDS.find(w => w[0] === id); return w ? w[3] : 0; };   // a clip's heading
+// the picture's place, down and right, at a clip's frame f, looking along heading y
+function bobOf(id, f, y) {
+  const s = STILL && STILL[id.replace(/_73p$/, '_73')], e = WJ[id]; if (!s || !e) return null;
+  const n = s[0][0].length, k = Math.max(0, Math.min(n - 2, Math.floor(f))), x = Math.max(0, Math.min(1, f - k)), g = (((y - bobHead(id)) % 360 + 360) % 360) / 360 * s.length, a = Math.floor(g) % s.length, z = g - Math.floor(g), b = (a + 1) % s.length;
+  return [0, 1].map(q => (1 - z) * (s[a][q][k] + x * (s[a][q][k + 1] - s[a][q][k])) + z * (s[b][q][k] + x * (s[b][q][k + 1] - s[b][q][k])));
+}
+function bobPlan() {
+  const S = cyc.S, D = cyc.D, L = cyc.length, tot = D && D[L]; if (!S || !STILL) return null;
+  if (cyc.B && cyc.B.S === S && cyc.B.c === cornersOn && cyc.B.j === CORN) return cyc.B;
+  const N = i => cyc[((i % L) + L) % L], W = i => walkFor(N(i), N(i + 1)), U = [], C = []; let c = [0, 0];
+  const X = (id, n, back, k) => { const e = WJ[id], st = e.stc || (e.stc = stCapped(e.st)); return back ? 1 - st[n - 1 - k] : st[k]; };
+  const yawAt = u => { const g = (((u % tot) + tot) % tot) / tot * S.n, k = Math.floor(g); return S.yaw[k] + (g - k) * (S.yaw[k + 1] - S.yaw[k]); };
+  const add = (id, back, lo, hi, u0, u1) => {
+    const n = wn(id), x0 = X(id, n, back, lo), x1 = X(id, n, back, hi), fr = k => back ? n - 1 - k : k;
+    for (let k = lo; k <= hi; k++) { const u = u0 + (x1 > x0 ? (X(id, n, back, k) - x0) / (x1 - x0) : 0) * (u1 - u0); if (k > lo) { const y = yawAt(u), v = bobOf(id, fr(k), y), l = v && bobOf(id, fr(k - 1), y); if (v) c = [c[0] + v[0] - l[0], c[1] + v[1] - l[1]]; } U.push(u); C.push(c); }
+  };
+  for (let i = 0; i < L; i++) {
+    const w = W(i), n = w && wn(w[0]); if (!w || !WJ[w[0]] || !WJ[w[0]].st || WJ[w[0]].st.length !== n) { U.push(D[i], D[i + 1]); C.push(c, c); continue; }
+    const c0 = cornerFor(N(i - 1), N(i), N(i + 1)), c1 = cornerFor(N(i), N(i + 1), N(i + 2)), lo = c0 ? c0.kout : 0, hi = c1 ? c1.kin : n - 1, at = k => D[i] + X(w[0], n, w[2], k) * (D[i + 1] - D[i]);
+    add(w[0], w[2], lo, hi, at(lo), at(hi));
+    if (c1) { const v = W(i + 1), m = v && wn(v[0]), len = D[(i + 1) % L + 1] - D[(i + 1) % L]; add(c1.id, c1.back, 0, c1.n - 1, at(hi), D[i + 1] + (v ? X(v[0], m, v[2], c1.kout) : c1.fout) * len); }
+  }
+  const dt = 0.025, m = Math.round(S.all / dt), P = [[], []], uAt = t => { let lo = 0, hi = S.n; while (hi - lo > 1) { const q = (lo + hi) >> 1; if (S.T[q] <= t) lo = q; else hi = q; } return (lo + (t - S.T[lo]) / (S.T[hi] - S.T[lo])) / S.n * tot; };
+  const u0 = U[0]; for (let k = 0, g = 0, pu = -1; k < m; k++) {   // the sum at even times round the lap (from U[0], where the first walk starts, on past the lap's end)
+    let u = uAt((k + 0.5) / m * S.all), lap = 0; if (u < u0) { u += tot; lap = 1; } if (u < pu) g = 0; pu = u;
+    while (g < U.length - 2 && U[g + 1] <= u) g++; const f = U[g + 1] > U[g] ? Math.max(0, Math.min(1, (u - U[g]) / (U[g + 1] - U[g]))) : 0;
+    for (const q of [0, 1]) P[q].push(C[g][q] + f * (C[g + 1][q] - C[g][q]) - lap * c[q]);
+  }
+  const R = Math.ceil(3.5 * BOB_S / dt), G = []; let sum = 0; for (let k = -R; k <= R; k++) { const w = Math.exp(-0.5 * (k * dt / BOB_S) ** 2); G.push(w); sum += w; }
+  const mean = P.map((A, q) => A.map((v, k) => { let a = 0; for (let r = -R; r <= R; r++) { const j = k + r, l = Math.floor(j / m); a += G[r + R] * (A[j - l * m] + l * c[q]); } return a / sum; })), off = P.map((A, q) => A.map((v, k) => v - mean[q][k]));
+  const place = u => { const g = (((u % tot) + tot) % tot) / tot * S.n, k = Math.floor(g), x = (S.T[k] + (g - k) * (S.T[Math.min(S.n, k + 1)] - S.T[k])) / S.all * m - 0.5, i = Math.floor(x); return [i, x - i]; };
+  // at: the planned turn at a place on the loop; avg: the averaged place of the picture there, without the turn of a lap
+  return cyc.B = { S, c: cornersOn, j: CORN, off, m, at: u => { const [i, f] = place(u); return off.map(o => { const a = o[((i % m) + m) % m], b = o[(((i + 1) % m) + m) % m]; return a + f * (b - a); }); },
+    avg: (u, v) => { const [i, f] = place(u), [i0, f0] = place(v), at = (o, q, k, x) => { const y = z => { const l = Math.floor(z / m); return o[z - l * m] + l * c[q]; }; return y(k) + x * (y(k + 1) - y(k)); };   // how far the average goes from place v to place u
+      const l = i + f < i0 + f0 - m / 2 ? 1 : i + f > i0 + f0 + m / 2 ? -1 : 0; return mean.map((o, q) => at(o, q, i, f) + l * c[q] - at(o, q, i0, f0)); } };
+}
+let bobT = 0, bobU = null;
+function bobStep(now) {                                  // after the walk's step, before the view is drawn: bobD down, bobR right, degrees
+  const dt = Math.min(0.1, Math.max(0, (now - bobT) / 1000)); bobT = now;
+  const w = walking, on = BOB && steadyOn && glideOn && cyc && STILL && !renderer.xr.isPresenting; let to = [0, 0], tau = on ? 1.5 : 0.4;
+  if (on) {
+    if (w && w.t0 !== null && w.p.order && w.k >= 0) {
+      const a = w.p.order[w.k], b = w.p.order[Math.min(w.p.n - 1, w.k + 1)], f = a + (wmat.uniforms.fOn.value ? wmat.uniforms.mixv.value : 0) * (b - a), v = bobOf(w.vid, f, yaw), l = v && bobAt && bobAt.id === w.vid && bobOf(w.vid, bobAt.f, yaw);
+      if (l) { bobD += BOB * (v[0] - l[0]); bobR += BOB * (v[1] - l[1]); }
+      bobAt = { id: w.vid, f };
+    }
+    const B = glideU !== null && bobPlan();
+    if (B) { to = B.at(glideU).map(x => BOB * x); if (bobU !== null) { const g = B.avg(glideU, bobU); bobD -= BOB * g[0]; bobR -= BOB * g[1]; } bobU = glideU; }   // the picture's step less the average's
+  } else bobAt = bobU = null;
+  const e = 1 - Math.exp(-dt / tau); bobD += (to[0] - bobD) * e; bobR += (to[1] - bobR) * e;
+}
 function glideView(now) {                                // the view along the loop, at each draw; a drag adds an offset that eases back
   if (!glideOn || !cyc) { if (roll) roll = 0; glideLast = null; wmat.uniforms.mblur.value = 0; wmat.uniforms.yblur.value = 0; return; }
   const w = walking, L = cyc.length;
@@ -2325,7 +2392,7 @@ document.getElementById('glidebtn').onclick = () => setGlide(!glideOn);
 let fovBefore = null;                                     // the zoom outside the steady view
 function steadyFov() { const on = steadyOn && glideOn; if (on && fovBefore === null) { fovBefore = fov; fov = STEADY_FOV; } else if (!on && fovBefore !== null) { fov = fovBefore; fovBefore = null; } }
 { const b = document.getElementById('steadybtn'), show = () => { b.textContent = 'Steady 16:9: ' + (steadyOn ? 'on' : 'off'); }; show();
-  b.onclick = () => { steadyOn = !steadyOn; localStorage.setItem('amatSteady', steadyOn ? 'on' : 'off'); if (glideOn) glideFrom = { t: vnow(), yaw, pitch }; steadyFov(); show(); if (steadyOn && !glideOn) setGlide(true); }; }
+  b.onclick = () => { steadyOn = !steadyOn; localStorage.setItem('amatSteady2', steadyOn ? 'on' : 'off'); if (glideOn) glideFrom = { t: vnow(), yaw, pitch }; steadyFov(); show(); if (steadyOn && !glideOn) setGlide(true); }; }
 const AU = { ctx: null, on: localStorage.getItem('amatSound') !== 'off', music: localStorage.getItem('amatMusic') !== 'off', S: null, buf: new Map(), loops: new Map(), node: null, cue: null, cueAt: 0, cueLast: 0, M: null };
 fetch(MEDIA + 'sound/sound.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => { AU.S = j; }).catch(() => {});
 function auBuf(id) {                                     // a sound's decoded buffer, fetched once
@@ -3243,7 +3310,7 @@ function useVersions() {
 }
 function setCmp(b) { cmpOn = b; useVersions(); }
 cmpBtn.onclick = () => { if (CMP) { setCmp(!cmpOn); localStorage.setItem('amatFrames', cmpOn ? '73' : '39'); } };
-window.nodeWalk = { set ovHold(b) { ovHold = !!b; }, ovStep: () => { ovGo++; }, get ovPhase() { return ovPhase; }, get ovShown() { return panelOv.visible; }, get V() { return { ...V }; }, set mbT(t) { mbT = t; }, get mbox() { return mbox ? mbox.phase : null; }, get cuRect() { return cuRect; }, set movieBoxed(b) { movieBoxed = !!b; }, get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, set idle(b) { idleOn = !!b; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, get flowNow() { return wmat.uniforms.fOn.value; }, get glideState() { return [glideU, yaw, pitch, roll]; }, get walkOrder() { return walking && walking.p && walking.p.order ? [...walking.p.order] : null; }, get glideNeedsNow() { return routeNeeds.map(st => st.map(([id, back, lo, hi]) => { const s = gsrc(id); if (!s) return [id, 'none']; if (!s.part) return [id, 'whole']; const n = s.samples.length, miss = [], req = []; for (let k = lo; k <= hi; k++) { const i = back ? n - 1 - k : k; if (s.req.has(i)) { req.push(i); if (!s.samples[i].data) miss.push(i); } } return [id, lo, hi, req.length, miss.slice(0, 6), s.fetching.size, partNeed.has(id) ? partNeed.get(id).size : 0]; })); }, get loadState() { return [bytes, +vRate.toFixed(3), queue.length, inflight.size, glideOn && autoOn ? glideRate() : 1, vReal, performance.now()]; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get walkVid() { return walking ? walking.vid : null; }, set cornersOn(b) { cornersOn = !!b; route = []; }, get corners() { return Object.keys(CORN); }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { if (RIDES[here + '>' + to]) { playRide(RIDES[here + '>' + to], to); return true; } const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; }, walkFor: (a, b) => !!walkFor(a, b),
+window.nodeWalk = { get bob() { return [bobD, bobR, cyc && cyc.B]; }, bobTime: () => { cyc.B = null; const t = performance.now(); bobPlan(); return performance.now() - t; }, set ovHold(b) { ovHold = !!b; }, ovStep: () => { ovGo++; }, get ovPhase() { return ovPhase; }, get ovShown() { return panelOv.visible; }, get V() { return { ...V }; }, set mbT(t) { mbT = t; }, get mbox() { return mbox ? mbox.phase : null; }, get cuRect() { return cuRect; }, set movieBoxed(b) { movieBoxed = !!b; }, get panelShown() { return panelMov.visible; }, get idleShown() { return isphere.visible; }, set idle(b) { idleOn = !!b; }, get ring() { const r = now && now.userData.ring; return r ? { node: r.node, faces: r.faces, tone: r.tone, on: r.U.mon.value, ampl: r.U.mampl.value, pos: r.U.mpos.value } : null; }, get water() { const w = now && now.userData.water; return w ? { node: w.node, faces: w.faces, step: w.U.wstep.value, on: waterOn, mul: waterMul } : null; }, get sphereShown() { return wsphere.visible; }, get vw() { return VW; }, go, set auto(b) { setAuto(b); }, set glide(b) { setGlide(b); }, get loop() { return cyc; }, get roll() { return roll; }, setView: m => setView(m), get view() { return VW.mode; }, get viewPos() { return VW.pos && VW.pos.toArray().map(x => +x.toFixed(3)); }, get vars() { return { ...V }; }, faceOf: n => stateFaces(n), movesOutOf: n => movesOut(n).map(s => s.to), playMovie: (id) => { const s = (NODES[here] || []).find(x => x.kind === 'movie' && (id ? (x.op === 150 ? x.args[0] : x.args[1]) === id : holds(x.cond))); if (s) playMovie(s); return s ? (s.op === 150 ? s.args[0] : s.args[1]) : null; }, get movieOn() { return !!movieOn; }, showFrameFor: t => { const s = (NODES[here] || []).find(x => x.frame && x.args[0] === t); if (s) closeup(s); return s ? s.frame : null; }, get audio() { return { state: AU.ctx && AU.ctx.state, node: AU.node, loops: [...AU.loops.entries()].map(([id, h]) => [AU.S.names[id], h.then ? 'loading' : +h.g.gain.value.toFixed(3), h.p ? +h.p.pan.value.toFixed(2) : null]), cue: AU.cue, music: AU.M ? [...AU.M.playing.entries()].filter(([i, h]) => !h.ended).map(([i]) => AU.S.names[i]) : null }; }, get loopSteps() { return cyc ? cyc.map((a, i) => { const b = cyc[(i + 1) % cyc.length], st = movesOut(a).find(s => s.to === b), wf = st && walkFor(a, b), e = wf && WJ[wf[0]]; return { h: st ? st.rects[0][1] : null, len: (e && e.len) || 2 }; }) : null; }, get blendNow() { return wmat.uniforms.mixv.value; }, get flowNow() { return wmat.uniforms.fOn.value; }, get glideState() { return [glideU, yaw, pitch, roll]; }, get walkOrder() { return walking && walking.p && walking.p.order ? [...walking.p.order] : null; }, get glideNeedsNow() { return routeNeeds.map(st => st.map(([id, back, lo, hi]) => { const s = gsrc(id); if (!s) return [id, 'none']; if (!s.part) return [id, 'whole']; const n = s.samples.length, miss = [], req = []; for (let k = lo; k <= hi; k++) { const i = back ? n - 1 - k : k; if (s.req.has(i)) { req.push(i); if (!s.samples[i].data) miss.push(i); } } return [id, lo, hi, req.length, miss.slice(0, 6), s.fetching.size, partNeed.has(id) ? partNeed.get(id).size : 0]; })); }, get loadState() { return [bytes, +vRate.toFixed(3), queue.length, inflight.size, glideOn && autoOn ? glideRate() : 1, vReal, performance.now()]; }, set freeLook(b) { freeLook = b; }, set yaw(v) { yaw = v; }, firstChoice: () => movesOut(here).map(s => [s.to, Math.round(off(s.rects[0][1], yaw))]), get seen() { return [...seen]; }, rendered: () => movesOut(here).map(s => s.to), get yaw() { return yaw; }, get autoLog() { return autoLog; }, get shownTex() { const t = wmat.uniforms.map.value; return t ? { fi: t.fi, same: !!walking && t.fp === walking.p } : null; }, get walkFrame() { return walking ? walking.k : null; }, get walkVid() { return walking ? walking.vid : null; }, set cornersOn(b) { cornersOn = !!b; route = []; }, get corners() { return Object.keys(CORN); }, get route() { return route.map(r => r.s.to); }, zipRoute: (a, b) => (zipRoute(a, b) || []).map(x => x.s.to), get woman() { return { W1, W2, ...LOOPS }; }, move: to => { if (RIDES[here + '>' + to]) { playRide(RIDES[here + '>' + to], to); return true; } const s = (NODES[here] || []).find(s => s.to === to && (holds(s.cond) || TRANS[here + '>' + to])); if (s) move(s); return !!s; }, walkFor: (a, b) => !!walkFor(a, b),
   previewWalk: async (id, h, k) => { await whenLoaded(id); const src = SRC.get(id); const bms = src.blob ? await seekFrames(src.blob, wn(id), { imageOrientation: 'flipY' }) : null;
     let t; if (bms) { t = newTex(); t.image = bms[k]; t.needsUpdate = true; } else { const p = player(src, false, wn(id)); p.feed(k); p.dec.flush(); while (!p.got[k] && !p.err) await new Promise(r => setTimeout(r, 20)); t = p.got[k]; }
     wsphere.rotation.set(0, Math.PI - h * Math.PI / 180, 0); wmat.uniforms.map.value = t; wsphere.visible = true; if (now) now.visible = false; },
