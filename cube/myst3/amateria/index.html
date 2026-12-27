@@ -57,6 +57,7 @@
   <button id="glidebtn" title="Glide round the longest loop of rendered walks through here, without stopping, the view turning smoothly ahead of each turn">Glide: off</button>
   <button id="vrbtn" style="display:none" title="The view in a VR headset through WebXR (an Oculus Rift through Chrome or Edge on Windows): look round with your head; a controller's trigger turns Glide on and off">Enter VR</button>
   <button id="cornerbtn" title="While gliding, take each node's corner as its own rendered clip (where one is made) in place of the walk to the node and the walk out of it" style="display:none">Corners: on</button>
+  <button id="steadybtn" title="While gliding, a steady camera in a fixed 16:9 frame: the turns planned over the whole loop, slow and early, the horizon level, the view about 100 degrees across">Steady 16:9: off</button>
   <button id="lookbtn" title="Guided: auto-walk turns the view to each next walk, and a movie turns it to where it plays and follows a ride. Free: the view stays where you drag it, a movie playing where it lies in the room">Camera: free</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
@@ -397,7 +398,7 @@ const panOf = f => lens === 'panini' ? sm(f) : -1;
 const sOf = f => lens === 'stereo' ? (f <= 120 ? 1 + (t => t * t * (3 - 2 * t))(Math.min(1, Math.max(0, (f - 60) / 60))) : Math.max(2, f / 120)) : Math.max(1, f / 120);
 const lensFrom = () => lens === 'plain' ? 120 : 60;      // the width above which the view is drawn through the lens
 function look() {
-  camera.aspect = innerWidth / innerHeight;
+  camera.aspect = frame16() ? 16 / 9 : innerWidth / innerHeight;
   const d = new THREE.Vector3(...dirOf(pitch, yaw).toArray()); d.x = -d.x;
   camera.lookAt(d); if (roll) camera.rotateZ(-roll * Math.PI / 180); camera.fov = (closing || inClose) ? Math.min(fov, 170) : Math.min(fov, 120); camera.updateProjectionMatrix();
   const ft = `${Math.round(fov)}°` + (fish() ? (lens === 'panini' ? ' Panini' : fov > 120 ? ' fisheye' : ' stereographic') : '');
@@ -465,6 +466,10 @@ const fishMat = new THREE.ShaderMaterial({
     }`, depthTest: false, depthWrite: false });
 const fishScene = new THREE.Scene(), fishCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 fishScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), fishMat));
+// the steady view's frame (the maintainer, 27 December 2026: "stabilization ... to make a fixed 16:9 frame have good motion
+// stabilization as it goes through"): [x, y, w, h], the largest 16:9 in the window, or null
+let framed = false, steadyOn = new URLSearchParams(location.search).has('steady') || localStorage.getItem('amatSteady') === 'on';
+const frame16 = () => { if (!steadyOn || !glideOn || closing || inClose || mbox || cuRect) return null; const w = Math.min(innerWidth, innerHeight * 16 / 9), h = w * 9 / 16; return [(innerWidth - w) / 2, (innerHeight - h) / 2, w, h]; };
 function render() {
   if (renderer.xr.isPresenting || VRDRAW) { vrDraw(); return; }   // ?vrdraw=1: the VR drawing on the screen, to check it without a headset   // VR: the view on the grounded sphere, for each eye
   if (VW.mode !== 'nodes' && vwDraw()) return;
@@ -481,10 +486,15 @@ function render() {
     } else renderer.render(scene, camera);
     renderer.setScissorTest(false); renderer.setViewport(0, 0, innerWidth, H); return;
   }
+  const fr = frame16();
+  if (fish()) cubeCam.update(renderer, scene);
+  if (fr) {                                              // the steady view: a 16:9 frame, black round it
+    renderer.setScissorTest(false); renderer.setViewport(0, 0, innerWidth, innerHeight); renderer.setClearColor(0x000000, 1); renderer.clear();
+    renderer.setViewport(...fr); renderer.setScissor(...fr); renderer.setScissorTest(true); framed = true;
+  } else if (framed) { framed = false; renderer.setScissorTest(false); renderer.setViewport(0, 0, innerWidth, innerHeight); }
   if (!fish()) { renderer.render(scene, camera); return; }
-  cubeCam.update(renderer, scene);
   const s = sOf(fov);
-  fishMat.uniforms.rot.value.setFromMatrix4(camera.matrixWorld); fishMat.uniforms.aspect.value = innerWidth / innerHeight;
+  fishMat.uniforms.rot.value.setFromMatrix4(camera.matrixWorld); fishMat.uniforms.aspect.value = fr ? 16 / 9 : innerWidth / innerHeight;
   fishMat.uniforms.tanT.value = Math.tan(fov / 2 * Math.PI / 180 / s); fishMat.uniforms.s.value = s; fishMat.uniforms.pan.value = panOf(fov);
   fishMat.uniforms.seams.value = seams ? 1 : 0;
   renderer.render(fishScene, fishCam);
@@ -2214,6 +2224,31 @@ let glideFrom = null, glideU = null;                   // glideFrom { t, yaw, pi
 const GLIDE_W = 2.5, GLIDE_LEAD = 0.8;                   // the window and its lead, eye heights along the loop
 let glideV = 0;                                          // Glide's speed over the ground, smoothed, for the travel's blur
 let glideLast = null, glideOff = 0, glideOffP = 0, glideT = null, glidePrevY = null, bankF = 0;
+// the steady view's headings: the loop's way of travel in time (each walk at its pace), averaged by a Gaussian of
+// STEADY_S seconds and taken STEADY_LEAD ahead, at places evenly along the loop. By time, not distance, so a turn on a
+// fast stretch is as slow as one on a slow stretch
+const STEADY_S = +(new URLSearchParams(location.search).get('steady') || 0) || 1.6, STEADY_LEAD = 0.4, STEADY_FOV = 70;
+function steadyPlan(step) {
+  if (cyc.S && cyc.S.v === VFPS) return cyc.S;
+  const L = cyc.length, D = cyc.D, tot = D[L], n = Math.ceil(tot / 0.04), H = [], P = [], T = [0]; let h = null, i = 0;
+  for (let g = 0; g < n; g++) {
+    const u = (g + 0.5) / n * tot; while (i < L - 1 && D[i + 1] <= u) i++;
+    const st = step(i), y = st.rects[0][1], wf = walkFor(cyc[i], st.to), pm = wf && paceOf(wf[0]), x = (u - D[i]) / (D[i + 1] - D[i]);
+    h = h === null ? y : h + (((y - h) % 360 + 540) % 360 - 180); H.push(h); P.push(aim(st) * 0.5);
+    T.push(T[g] + tot / n / (0.045 * VFPS * GLIDE_PACE * (pm ? paceMul(pm, wf[2] ? 1 - x : x) : 1)));
+  }
+  const y0 = step(0).rects[0][1], net = h + (((y0 - h) % 360 + 540) % 360 - 180) - H[0], all = T[n], dt = 0.05, m = Math.round(all / dt), ht = [], pt = [];   // net: whole turns in a lap
+  for (let k = 0, g = 0; k < m; k++) { const t = (k + 0.5) / m * all; while (g < n - 1 && T[g + 1] <= t) g++; ht.push(H[g]); pt.push(P[g]); }
+  const mean = (A, S, turn) => {                         // A averaged over S seconds, round the lap
+    const R = Math.min(m, Math.ceil(3.5 * S / dt)), G = [], out = []; let sum = 0; for (let k = -R; k <= R; k++) { const w = Math.exp(-0.5 * (k * dt / S) ** 2); G.push(w); sum += w; }
+    for (let k = 0; k < m; k++) { let a = 0; for (let q = -R; q <= R; q++) { const j = k + q, c = Math.floor(j / m); a += G[q + R] * (A[j - c * m] + c * turn); } out.push(a / sum); } return out; };
+  // where turn follows turn (MACA 28 to 31) that average faces the wall: there, a shorter one, by how far it is from the way
+  const slow = mean(ht, STEADY_S, net), quick = mean(ht, STEADY_S * 0.7, net), near = mean(ht, 0.4, net), sp = mean(pt, STEADY_S, 0);
+  const off = mean(slow.map((a, k) => { const x = Math.min(1, Math.max(0, (Math.abs(a - near[k]) - 25) / 30)); return x * x * (3 - 2 * x); }), 0.8, 0), sy = slow.map((a, k) => a + Math.min(1, 1.3 * off[k]) * (quick[k] - a));
+  const at = (A, t, turn) => { const x = t / all * m - 0.5, k = Math.floor(x), f = x - k, v = q => { const c = Math.floor(q / m); return A[q - c * m] + c * turn; }; return v(k) + f * (v(k + 1) - v(k)); };
+  const S = { n, yaw: [], pitch: [], all, v: VFPS, way: H, T, near: H.map((h, g) => at(near, T[g], net)) }; for (let g = 0; g <= n + 1; g++) { const t = (g <= n ? T[g] : T[n] + T[1]) + STEADY_LEAD; S.yaw.push(at(sy, t, net)); S.pitch.push(at(sp, t, 0)); }
+  return cyc.S = S;
+}
 function glideView(now) {                                // the view along the loop, at each draw; a drag adds an offset that eases back
   if (!glideOn || !cyc) { if (roll) roll = 0; glideLast = null; wmat.uniforms.mblur.value = 0; wmat.uniforms.yblur.value = 0; return; }
   const w = walking, L = cyc.length;
@@ -2254,6 +2289,7 @@ function glideView(now) {                                // the view along the l
   }
   if (!sw) return;
   let ty = H0 + sy / sw, tp = sp / sw;
+  if (steadyOn) { const S = steadyPlan(step), g = (((u % tot) + tot) % tot) / tot * S.n, k = Math.floor(g), f = g - k; ty = S.yaw[k] + f * (S.yaw[k + 1] - S.yaw[k]); tp = S.pitch[k] + f * (S.pitch[k + 1] - S.pitch[k]); }
   if (glideFrom) {
     const e0 = Math.min(1, Math.max(0, (now - glideFrom.t) / 800)), e = e0 * e0 * (3 - 2 * e0), dy = ((ty - glideFrom.yaw) % 360 + 540) % 360 - 180;
     ty = glideFrom.yaw + dy * e; tp = glideFrom.pitch + (tp - glideFrom.pitch) * e; if (e0 >= 1) glideFrom = null;
@@ -2266,7 +2302,7 @@ function glideView(now) {                                // the view along the l
   // banked turns (the maintainer, 1 December 2026: "I was thinking banked turns"): the view rolled into the turn, a
   // quarter of the turn rate (degrees a second) at most 15 degrees, smoothed over 0.3 s
   if (glidePrevY !== null && dt > 0) {
-    const rate = (((ty - glidePrevY) % 360 + 540) % 360 - 180) / dt, want = Math.max(-30, Math.min(30, rate * 0.5));   // (a quarter, at most 15, until the maintainer: more dramatic)
+    const rate = (((ty - glidePrevY) % 360 + 540) % 360 - 180) / dt, want = steadyOn ? 0 : Math.max(-30, Math.min(30, rate * 0.5));   // (a quarter, at most 15, until the maintainer: more dramatic)
     bankF += (want - bankF) * Math.min(1, dt / 0.3);
     wmat.uniforms.yblur.value = GLIDE_BLUR ? Math.max(-0.04, Math.min(0.04, rate / 30 * Math.PI / 180)) : 0;   // motion blur: the turn in a 30th of a second
   }
@@ -2282,10 +2318,14 @@ function setGlide(b) {
     if (!cyc) { status('glide: no loop of rendered walks through here', 3000); return; }
     glideOn = true; glideU = null; glideLast = null; glideOff = glideOffP = 0; glideT = glidePrevY = null; bankF = 0; glideFrom = { t: vnow(), yaw, pitch }; status(`glide: a loop of ${cyc.length} nodes`, 3000);
   } else { glideOn = false; cyc = null; }
-  document.getElementById('glidebtn').textContent = 'Glide: ' + (glideOn ? 'on' : 'off');
+  document.getElementById('glidebtn').textContent = 'Glide: ' + (glideOn ? 'on' : 'off'); steadyFov();
   useVersions(); if (glideOn) { const s = glideNext(here), w = s && walkFor(here, s.to); dropWhole(w && w[0]); } setAuto(glideOn);
 }
 document.getElementById('glidebtn').onclick = () => setGlide(!glideOn);
+let fovBefore = null;                                     // the zoom outside the steady view
+function steadyFov() { const on = steadyOn && glideOn; if (on && fovBefore === null) { fovBefore = fov; fov = STEADY_FOV; } else if (!on && fovBefore !== null) { fov = fovBefore; fovBefore = null; } }
+{ const b = document.getElementById('steadybtn'), show = () => { b.textContent = 'Steady 16:9: ' + (steadyOn ? 'on' : 'off'); }; show();
+  b.onclick = () => { steadyOn = !steadyOn; localStorage.setItem('amatSteady', steadyOn ? 'on' : 'off'); if (glideOn) glideFrom = { t: vnow(), yaw, pitch }; steadyFov(); show(); if (steadyOn && !glideOn) setGlide(true); }; }
 const AU = { ctx: null, on: localStorage.getItem('amatSound') !== 'off', music: localStorage.getItem('amatMusic') !== 'off', S: null, buf: new Map(), loops: new Map(), node: null, cue: null, cueAt: 0, cueLast: 0, M: null };
 fetch(MEDIA + 'sound/sound.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => { AU.S = j; }).catch(() => {});
 function auBuf(id) {                                     // a sound's decoded buffer, fetched once
