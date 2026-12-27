@@ -57,7 +57,7 @@
   <button id="glidebtn" title="Glide round the longest loop of rendered walks through here, without stopping, the view turning smoothly ahead of each turn">Glide: off</button>
   <button id="vrbtn" style="display:none" title="The view in a VR headset through WebXR (an Oculus Rift through Chrome or Edge on Windows): look round with your head; a controller's trigger turns Glide on and off">Enter VR</button>
   <button id="cornerbtn" title="While gliding, take each node's corner as its own rendered clip (where one is made) in place of the walk to the node and the walk out of it" style="display:none">Corners: on</button>
-  <button id="steadybtn" title="While gliding, a steady camera in a fixed 16:9 frame: the turns planned over the whole loop, slow and early, the horizon level, the view about 100 degrees across">Steady 16:9: off</button>
+  <button id="steadybtn" title="While gliding, a steady camera in a fixed 16:9 frame: the turns planned over the whole loop, slow and early, the view leaning gently into them and about 100 degrees across">Steady 16:9: off</button>
   <button id="lookbtn" title="Guided: auto-walk turns the view to each next walk, and a movie turns it to where it plays and follows a ride. Free: the view stays where you drag it, a movie playing where it lies in the room">Camera: free</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
@@ -2228,7 +2228,7 @@ let glideLast = null, glideOff = 0, glideOffP = 0, glideT = null, glidePrevY = n
 // the steady view's headings: the loop's way of travel in time (each walk at its pace), averaged by a Gaussian of
 // STEADY_S seconds and taken STEADY_LEAD ahead, at places evenly along the loop. By time, not distance, so a turn on a
 // fast stretch is as slow as one on a slow stretch
-const STEADY_S = +(new URLSearchParams(location.search).get('steady') || 0) || 1.6, STEADY_LEAD = 0.4, STEADY_FOV = 70;
+const STEADY_S = +(new URLSearchParams(location.search).get('steady') || 0) || 1.6, STEADY_LEAD = 0.4, STEADY_FOV = 70, STEADY_BANK = +(new URLSearchParams(location.search).get('bank') ?? 0.8);
 function steadyPlan(step) {
   if (cyc.S && cyc.S.v === VFPS) return cyc.S;
   const L = cyc.length, D = cyc.D, tot = D[L], n = Math.ceil(tot / 0.04), H = [], P = [], T = [0]; let h = null, i = 0;
@@ -2247,7 +2247,10 @@ function steadyPlan(step) {
   const slow = mean(ht, STEADY_S, net), quick = mean(ht, STEADY_S * 0.7, net), near = mean(ht, 0.4, net), sp = mean(pt, STEADY_S, 0);
   const off = mean(slow.map((a, k) => { const x = Math.min(1, Math.max(0, (Math.abs(a - near[k]) - 25) / 30)); return x * x * (3 - 2 * x); }), 0.8, 0), sy = slow.map((a, k) => a + Math.min(1, 1.3 * off[k]) * (quick[k] - a));
   const at = (A, t, turn) => { const x = t / all * m - 0.5, k = Math.floor(x), f = x - k, v = q => { const c = Math.floor(q / m); return A[q - c * m] + c * turn; }; return v(k) + f * (v(k + 1) - v(k)); };
-  const S = { n, yaw: [], pitch: [], all, v: VFPS, way: H, T, near: H.map((h, g) => at(near, T[g], net)) }; for (let g = 0; g <= n + 1; g++) { const t = (g <= n ? T[g] : T[n] + T[1]) + STEADY_LEAD; S.yaw.push(at(sy, t, net)); S.pitch.push(at(sp, t, 0)); }
+  // the bank (the maintainer, 27 December 2026: "Can we preserve the camera tilt unique to glide?"): from the planned turn,
+  // STEADY_BANK degrees for each degree a second, bending off toward 28, averaged over 0.4 s
+  const lean = mean(sy.map((a, k) => { const r = ((k + 1 < m ? sy[k + 1] : sy[0] + net) - (k ? sy[k - 1] : sy[m - 1] - net)) / (2 * all / m); return 28 * Math.tanh(STEADY_BANK * r / 28); }), 0.4, 0);
+  const S = { n, yaw: [], pitch: [], bank: [], all, v: VFPS, way: H, T, near: H.map((h, g) => at(near, T[g], net)) }; for (let g = 0; g <= n + 1; g++) { const t = (g <= n ? T[g] : T[n] + T[1]) + STEADY_LEAD; S.yaw.push(at(sy, t, net)); S.pitch.push(at(sp, t, 0)); S.bank.push(at(lean, t, 0)); }
   return cyc.S = S;
 }
 // the picture's bob and sway, taken out of the steady view (the maintainer, 27 December 2026: "Just so much bouncing
@@ -2355,8 +2358,8 @@ function glideView(now) {                                // the view along the l
     x = b; i++; if (i >= L) { i = 0; base += tot; }
   }
   if (!sw) return;
-  let ty = H0 + sy / sw, tp = sp / sw;
-  if (steadyOn) { const S = steadyPlan(step), g = (((u % tot) + tot) % tot) / tot * S.n, k = Math.floor(g), f = g - k; ty = S.yaw[k] + f * (S.yaw[k + 1] - S.yaw[k]); tp = S.pitch[k] + f * (S.pitch[k + 1] - S.pitch[k]); }
+  let ty = H0 + sy / sw, tp = sp / sw, tb = 0;
+  if (steadyOn) { const S = steadyPlan(step), g = (((u % tot) + tot) % tot) / tot * S.n, k = Math.floor(g), f = g - k; ty = S.yaw[k] + f * (S.yaw[k + 1] - S.yaw[k]); tp = S.pitch[k] + f * (S.pitch[k + 1] - S.pitch[k]); tb = S.bank[k] + f * (S.bank[k + 1] - S.bank[k]); }
   if (glideFrom) {
     const e0 = Math.min(1, Math.max(0, (now - glideFrom.t) / 800)), e = e0 * e0 * (3 - 2 * e0), dy = ((ty - glideFrom.yaw) % 360 + 540) % 360 - 180;
     ty = glideFrom.yaw + dy * e; tp = glideFrom.pitch + (tp - glideFrom.pitch) * e; if (e0 >= 1) glideFrom = null;
@@ -2369,7 +2372,7 @@ function glideView(now) {                                // the view along the l
   // banked turns (the maintainer, 1 December 2026: "I was thinking banked turns"): the view rolled into the turn, a
   // quarter of the turn rate (degrees a second) at most 15 degrees, smoothed over 0.3 s
   if (glidePrevY !== null && dt > 0) {
-    const rate = (((ty - glidePrevY) % 360 + 540) % 360 - 180) / dt, want = steadyOn ? 0 : Math.max(-30, Math.min(30, rate * 0.5));   // (a quarter, at most 15, until the maintainer: more dramatic)
+    const rate = (((ty - glidePrevY) % 360 + 540) % 360 - 180) / dt, want = steadyOn ? tb : Math.max(-30, Math.min(30, rate * 0.5));   // (a quarter, at most 15, until the maintainer: more dramatic)
     bankF += (want - bankF) * Math.min(1, dt / 0.3);
     wmat.uniforms.yblur.value = GLIDE_BLUR ? Math.max(-0.04, Math.min(0.04, rate / 30 * Math.PI / 180)) : 0;   // motion blur: the turn in a 30th of a second
   }
