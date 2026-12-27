@@ -400,7 +400,7 @@ const lensFrom = () => lens === 'plain' ? 120 : 60;      // the width above whic
 function look() {
   camera.aspect = frame16() ? 16 / 9 : innerWidth / innerHeight;
   const d = new THREE.Vector3(...dirOf(Math.max(-89, Math.min(89, pitch - bobD)), yaw + bobR).toArray()); d.x = -d.x;   // bobD, bobR: Glide's steady view turned with the clips' bob
-  camera.lookAt(d); if (roll) camera.rotateZ(-roll * Math.PI / 180); camera.fov = (closing || inClose) ? Math.min(fov, 170) : Math.min(fov, 120); camera.updateProjectionMatrix();
+  camera.lookAt(d); if (roll || bobC) camera.rotateZ(-(roll + bobC) * Math.PI / 180); camera.fov = (closing || inClose) ? Math.min(fov, 170) : Math.min(fov, 120); camera.updateProjectionMatrix();
   const ft = `${Math.round(fov)}°` + (fish() ? (lens === 'panini' ? ' Panini' : fov > 120 ? ' fisheye' : ' stereographic') : '');
   if (ft !== fovShown) { if (fovShown !== null) status(ft, 1500); fovShown = ft; document.getElementById('fovtxt').textContent = 'view ' + ft; }
 }
@@ -514,8 +514,31 @@ const GLIDE_PACE = 0.8;                                  // of the walking speed
 // evenly along it, straight between them. A corner goes from the one walk's to the other's. ?even=0: without it.
 let PACES = {}; if (new URLSearchParams(location.search).get('even') !== '0') fetch('pace.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => { PACES = j; }).catch(() => {});
 function paceMul(p, x) { const y = Math.min(1, Math.max(0, x)) * (p.length - 1), i = Math.min(p.length - 2, Math.floor(y)); return Math.exp(Math.log(p[i]) + (Math.log(p[i + 1]) - Math.log(p[i])) * (y - i)); }
+// along Glide's loop the multipliers are averaged over PACE_S seconds, in the log, across the walks, so the pace changes as
+// gradually over a node as along a walk (the maintainer, 27 December 2026: MACA 19 to 24 not smooth; from MACA 22 to 21
+// it had gone from 0.66 to 1.15 and back to 0.65 eye heights a second in two seconds). id -> 25 multipliers, in the
+// walk's file order
+const PACE_S = +(new URLSearchParams(location.search).get('paces') ?? 1.5);
+function loopPace() {
+  if (cyc.PP && cyc.PP.src === PACES) return cyc.PP.m;
+  const L = cyc.length, m = {}, V = [], T = [], ids = [], K = 25; cyc.PP = { src: PACES, m }; if (!PACE_S) return m;
+  for (let i = 0; i < L; i++) {
+    const w = walkFor(cyc[i], cyc[(i + 1) % L]), p = w && PACES[w[0].replace(/_73p?$/, '')], len = (w && WJ[w[0]] && WJ[w[0]].len) || 2; ids.push(p ? w : null);
+    for (let k = 0; k < K; k++) { const x = (k + 0.5) / K, v = p ? paceMul(p, w[2] ? 1 - x : x) : 1; V.push(Math.log(v)); T.push(len / K / (0.045 * VFPS * GLIDE_PACE * v)); }
+  }
+  const n = V.length, at = [0]; for (let k = 0; k < n; k++) at.push(at[k] + T[k]); const all = at[n], mid = k => (at[k] + at[k + 1]) / 2;
+  for (let i = 0; i < L; i++) if (ids[i]) {
+    const o = []; for (let k = 0; k < K; k++) {          // at the ends and evenly between, as paceMul reads them
+      const x = k / (K - 1) * K, g = Math.min(K - 1, Math.floor(x)), t = at[i * K + g] + (x - g) * T[i * K + g]; let a = 0, s = 0;
+      for (const d of [-1, 1]) for (let q = i * K + g + (d > 0 ? 1 : 0), c = 0; c < n; c++, q += d) { const l = Math.floor(q / n), r = q - l * n, z = mid(r) + l * all - t; if (Math.abs(z) > 3.5 * PACE_S) break; const e = Math.exp(-0.5 * (z / PACE_S) ** 2) * T[r]; a += e * V[r]; s += e; }
+      o.push(s ? Math.exp(a / s) : 1);
+    }
+    m[ids[i][0]] = ids[i][2] ? o.reverse() : o;
+  }
+  return m;
+}
 function paceOf(id) {                                    // the multipliers along a walk, or along a corner from the walks it joins; null for none
-  const e = WJ[id]; if (!e || !e.key) return PACES[id.replace(/_73p?$/, '')] || null;
+  const e = WJ[id]; if (!e || !e.key) return (glideOn && cyc && loopPace()[id]) || PACES[id.replace(/_73p?$/, '')] || null;
   const [a, n, b] = e.key.split('>'), wa = walkFor(a, n), wb = walkFor(n, b), pa = wa && paceOf(wa[0]), pb = wb && paceOf(wb[0]); if (!pa || !pb) return null;
   const m0 = paceMul(wa[2] ? [...pa].reverse() : pa, e.fin), m1 = paceMul(wb[2] ? [...pb].reverse() : pb, e.fout); return [m0, m1];
 }
@@ -2102,7 +2125,11 @@ function autoHandoff(w) {
 // walk in stops at kin, the clip plays, and the walk out starts at kout; the node is set behind it as the clip starts.
 // Only where the clip and both walks are loaded (else the walk in plays whole, as before).
 let CORN = {}, cornersOn = (localStorage.getItem('amatCorners') ?? 'on') === 'on', cornerOut = null;   // cornerOut: { from, to, lo } for the walk out
-const cornerFor = (a, n, b) => (glideOn && cornersOn && CORN[a + '>' + n + '>' + b]) || null;   // listed one way, played backwards the other
+// the corners the steady view leaves out, going through the node on its two walks: their clips stop for a moment, swerve
+// or go through a door, and a whole lap measured with and without them was clearly smoother without (the maintainer,
+// 27 December 2026: "You can't look at maca 19-24 and tell me that's smooth"; glide_lap_run.sh). ?rough=1 plays them
+const ROUGH = new Set(new URLSearchParams(location.search).get('rough') ? [] : ['c1007_1006_1005', 'c1016_1015_1014', 'c1021_1019_1018', 'c1022_1021_1019', 'c1024_1023_1022', 'c1041_1025_1024', 'c2001_2002_2003', 'c2002_2003_2004', 'c2003_2004_2005', 'c2005_2030_2006', 'c2006_2007_2008', 'c2009_2010_2011', 'c2010_2011_2012', 'c2017_2018_2022', 'c2025_2026_2027', 'c2026_2027_2028', 'c2027_2028_2029', 'c4002_4001_1041', 'c4036_4005_4003']);
+const cornerFor = (a, n, b) => { const c = glideOn && cornersOn && CORN[a + '>' + n + '>' + b]; return c && !(steadyOn && ROUGH.has(c.id)) ? c : null; };   // listed one way, played backwards the other
 function rangeFor(a, b, w, lo) {                        // the frames of walk w (a to b) to play: from lo, and to the next corner's kin
   const n = wn(w[0]); let hi = n - 1, corner = null;
   if (glideOn && cornersOn) {
@@ -2254,35 +2281,35 @@ function steadyPlan(step) {
   return cyc.S = S;
 }
 // the picture's bob and sway, taken out of the steady view (the maintainer, 27 December 2026: "Just so much bouncing
-// around as I go still"). still.bin (glide_still_make.py): how far the picture moves, down and to the right, at each step
-// of a clip, in 12 directions round it. bobPlan sums it along the loop as it plays (walks cut at their corners), looking
+// around as I go still"). still.bin (glide_still_make.py): how far the picture moves, down, to the right and round
+// (clockwise), at each step of a clip, in 12 directions round it. bobPlan sums it along the loop as it plays (walks cut at their corners), looking
 // where the view will look, averages that over BOB_S seconds, and the view turns by the difference, so what it looks at
 // moves only as the average does: a wall passed at a corner no longer throws the view aside. At each draw the turn
 // follows the frame on show exactly and is drawn toward the plan, so a clip played otherwise than planned (a corner not
 // loaded in time) makes no jump. ?bob=0 leaves it out
-let STILL = null, bobD = 0, bobR = 0, bobAt = null; const BOB = +(new URLSearchParams(location.search).get('bob') ?? 1), BOB_S = 0.8;
+let STILL = null, bobD = 0, bobR = 0, bobC = 0, bobAt = null; const BOB = +(new URLSearchParams(location.search).get('bob') ?? 1), BOB_S = +(new URLSearchParams(location.search).get('bobs') || 0.8);
 if (BOB) fetch('still.bin', { cache: 'no-cache' }).then(r => r.ok ? r.arrayBuffer() : null).then(b => {
   if (!b) return; const u = new Uint8Array(b), e = u.indexOf(10), h = JSON.parse(new TextDecoder().decode(u.subarray(0, e))), v = new Int8Array(b, e + 1), o = {}; let p = 0;
   for (const [id, n] of h.clips) {                       // the steps summed: id -> [direction][down, right][frame], degrees
-    o[id] = []; for (let a = 0; a < h.az; a++) { o[id].push([0, 1].map(() => { const c = new Float32Array(n); for (let k = 1; k < n; k++) c[k] = c[k - 1] + v[p++] / 100; return c; })); } }
+    o[id] = []; for (let a = 0; a < h.az; a++) { o[id].push([0, 1, 2].map(() => { const c = new Float32Array(n); for (let k = 1; k < n; k++) c[k] = c[k - 1] + v[p++] / 100; return c; })); } }
   STILL = o; if (cyc) cyc.B = null;
 }).catch(() => {});
 const bobHead = id => { if (WJ[id].key) return WJ[id].h; const w = WALKVIDS.find(w => w[0] === id); return w ? w[3] : 0; };   // a clip's heading
-// the picture's place, down and right, at a clip's frame f, looking along heading y
+// the picture's place, down, right and round, at a clip's frame f, looking along heading y
 function bobOf(id, f, y) {
   const s = STILL && STILL[id.replace(/_73p$/, '_73')], e = WJ[id]; if (!s || !e) return null;
   const n = s[0][0].length, k = Math.max(0, Math.min(n - 2, Math.floor(f))), x = Math.max(0, Math.min(1, f - k)), g = (((y - bobHead(id)) % 360 + 360) % 360) / 360 * s.length, a = Math.floor(g) % s.length, z = g - Math.floor(g), b = (a + 1) % s.length;
-  return [0, 1].map(q => (1 - z) * (s[a][q][k] + x * (s[a][q][k + 1] - s[a][q][k])) + z * (s[b][q][k] + x * (s[b][q][k + 1] - s[b][q][k])));
+  return [0, 1, 2].map(q => (1 - z) * (s[a][q][k] + x * (s[a][q][k + 1] - s[a][q][k])) + z * (s[b][q][k] + x * (s[b][q][k + 1] - s[b][q][k])));
 }
 function bobPlan() {
   const S = cyc.S, D = cyc.D, L = cyc.length, tot = D && D[L]; if (!S || !STILL) return null;
   if (cyc.B && cyc.B.S === S && cyc.B.c === cornersOn && cyc.B.j === CORN) return cyc.B;
-  const N = i => cyc[((i % L) + L) % L], W = i => walkFor(N(i), N(i + 1)), U = [], C = []; let c = [0, 0];
+  const N = i => cyc[((i % L) + L) % L], W = i => walkFor(N(i), N(i + 1)), U = [], C = []; let c = [0, 0, 0];
   const X = (id, n, back, k) => { const e = WJ[id], st = e.stc || (e.stc = stCapped(e.st)); return back ? 1 - st[n - 1 - k] : st[k]; };
   const yawAt = u => { const g = (((u % tot) + tot) % tot) / tot * S.n, k = Math.floor(g); return S.yaw[k] + (g - k) * (S.yaw[k + 1] - S.yaw[k]); };
   const add = (id, back, lo, hi, u0, u1) => {
     const n = wn(id), x0 = X(id, n, back, lo), x1 = X(id, n, back, hi), fr = k => back ? n - 1 - k : k;
-    for (let k = lo; k <= hi; k++) { const u = u0 + (x1 > x0 ? (X(id, n, back, k) - x0) / (x1 - x0) : 0) * (u1 - u0); if (k > lo) { const y = yawAt(u), v = bobOf(id, fr(k), y), l = v && bobOf(id, fr(k - 1), y); if (v) c = [c[0] + v[0] - l[0], c[1] + v[1] - l[1]]; } U.push(u); C.push(c); }
+    for (let k = lo; k <= hi; k++) { const u = u0 + (x1 > x0 ? (X(id, n, back, k) - x0) / (x1 - x0) : 0) * (u1 - u0); if (k > lo) { const y = yawAt(u), v = bobOf(id, fr(k), y), l = v && bobOf(id, fr(k - 1), y); if (v) c = c.map((x, q) => x + v[q] - l[q]); } U.push(u); C.push(c); }
   };
   for (let i = 0; i < L; i++) {
     const w = W(i), n = w && wn(w[0]); if (!w || !WJ[w[0]] || !WJ[w[0]].st || WJ[w[0]].st.length !== n) { U.push(D[i], D[i + 1]); C.push(c, c); continue; }
@@ -2290,11 +2317,11 @@ function bobPlan() {
     add(w[0], w[2], lo, hi, at(lo), at(hi));
     if (c1) { const v = W(i + 1), m = v && wn(v[0]), len = D[(i + 1) % L + 1] - D[(i + 1) % L]; add(c1.id, c1.back, 0, c1.n - 1, at(hi), D[i + 1] + (v ? X(v[0], m, v[2], c1.kout) : c1.fout) * len); }
   }
-  const dt = 0.025, m = Math.round(S.all / dt), P = [[], []], uAt = t => { let lo = 0, hi = S.n; while (hi - lo > 1) { const q = (lo + hi) >> 1; if (S.T[q] <= t) lo = q; else hi = q; } return (lo + (t - S.T[lo]) / (S.T[hi] - S.T[lo])) / S.n * tot; };
+  const dt = 0.025, m = Math.round(S.all / dt), P = [[], [], []], uAt = t => { let lo = 0, hi = S.n; while (hi - lo > 1) { const q = (lo + hi) >> 1; if (S.T[q] <= t) lo = q; else hi = q; } return (lo + (t - S.T[lo]) / (S.T[hi] - S.T[lo])) / S.n * tot; };
   const u0 = U[0]; for (let k = 0, g = 0, pu = -1; k < m; k++) {   // the sum at even times round the lap (from U[0], where the first walk starts, on past the lap's end)
     let u = uAt((k + 0.5) / m * S.all), lap = 0; if (u < u0) { u += tot; lap = 1; } if (u < pu) g = 0; pu = u;
     while (g < U.length - 2 && U[g + 1] <= u) g++; const f = U[g + 1] > U[g] ? Math.max(0, Math.min(1, (u - U[g]) / (U[g + 1] - U[g]))) : 0;
-    for (const q of [0, 1]) P[q].push(C[g][q] + f * (C[g + 1][q] - C[g][q]) - lap * c[q]);
+    for (const q of [0, 1, 2]) P[q].push(C[g][q] + f * (C[g + 1][q] - C[g][q]) - lap * c[q]);
   }
   const R = Math.ceil(3.5 * BOB_S / dt), G = []; let sum = 0; for (let k = -R; k <= R; k++) { const w = Math.exp(-0.5 * (k * dt / BOB_S) ** 2); G.push(w); sum += w; }
   const mean = P.map((A, q) => A.map((v, k) => { let a = 0; for (let r = -R; r <= R; r++) { const j = k + r, l = Math.floor(j / m); a += G[r + R] * (A[j - l * m] + l * c[q]); } return a / sum; })), off = P.map((A, q) => A.map((v, k) => v - mean[q][k]));
@@ -2305,19 +2332,19 @@ function bobPlan() {
       const l = i + f < i0 + f0 - m / 2 ? 1 : i + f > i0 + f0 + m / 2 ? -1 : 0; return mean.map((o, q) => at(o, q, i, f) + l * c[q] - at(o, q, i0, f0)); } };
 }
 let bobT = 0, bobU = null;
-function bobStep(now) {                                  // after the walk's step, before the view is drawn: bobD down, bobR right, degrees
+function bobStep(now) {                                  // after the walk's step, before the view is drawn: bobD down, bobR right, bobC round, degrees
   const dt = Math.min(0.1, Math.max(0, (now - bobT) / 1000)); bobT = now;
-  const w = walking, on = BOB && steadyOn && glideOn && cyc && STILL && !renderer.xr.isPresenting; let to = [0, 0], tau = on ? 1.5 : 0.4;
+  const w = walking, on = BOB && steadyOn && glideOn && cyc && STILL && !renderer.xr.isPresenting; let to = [0, 0, 0], tau = on ? 1.5 : 0.4;
   if (on) {
     if (w && w.t0 !== null && w.p.order && w.k >= 0) {
       const a = w.p.order[w.k], b = w.p.order[Math.min(w.p.n - 1, w.k + 1)], f = a + (wmat.uniforms.fOn.value ? wmat.uniforms.mixv.value : 0) * (b - a), v = bobOf(w.vid, f, yaw), l = v && bobAt && bobAt.id === w.vid && bobOf(w.vid, bobAt.f, yaw);
-      if (l) { bobD += BOB * (v[0] - l[0]); bobR += BOB * (v[1] - l[1]); }
+      if (l) { bobD += BOB * (v[0] - l[0]); bobR += BOB * (v[1] - l[1]); bobC += BOB * (v[2] - l[2]); }
       bobAt = { id: w.vid, f };
     }
     const B = glideU !== null && bobPlan();
-    if (B) { to = B.at(glideU).map(x => BOB * x); if (bobU !== null) { const g = B.avg(glideU, bobU); bobD -= BOB * g[0]; bobR -= BOB * g[1]; } bobU = glideU; }   // the picture's step less the average's
+    if (B) { to = B.at(glideU).map(x => BOB * x); if (bobU !== null) { const g = B.avg(glideU, bobU); bobD -= BOB * g[0]; bobR -= BOB * g[1]; bobC -= BOB * g[2]; } bobU = glideU; }   // the picture's step less the average's
   } else bobAt = bobU = null;
-  const e = 1 - Math.exp(-dt / tau); bobD += (to[0] - bobD) * e; bobR += (to[1] - bobR) * e;
+  const e = 1 - Math.exp(-dt / tau); bobD += (to[0] - bobD) * e; bobR += (to[1] - bobR) * e; bobC += (to[2] - bobC) * e;
 }
 function glideView(now) {                                // the view along the loop, at each draw; a drag adds an offset that eases back
   if (!glideOn || !cyc) { if (roll) roll = 0; glideLast = null; wmat.uniforms.mblur.value = 0; wmat.uniforms.yblur.value = 0; return; }
@@ -2395,7 +2422,7 @@ document.getElementById('glidebtn').onclick = () => setGlide(!glideOn);
 let fovBefore = null;                                     // the zoom outside the steady view
 function steadyFov() { const on = steadyOn && glideOn; if (on && fovBefore === null) { fovBefore = fov; fov = STEADY_FOV; } else if (!on && fovBefore !== null) { fov = fovBefore; fovBefore = null; } }
 { const b = document.getElementById('steadybtn'), show = () => { b.textContent = 'Steady 16:9: ' + (steadyOn ? 'on' : 'off'); }; show();
-  b.onclick = () => { steadyOn = !steadyOn; localStorage.setItem('amatSteady2', steadyOn ? 'on' : 'off'); if (glideOn) glideFrom = { t: vnow(), yaw, pitch }; steadyFov(); show(); if (steadyOn && !glideOn) setGlide(true); }; }
+  b.onclick = () => { steadyOn = !steadyOn; if (cyc) cyc.B = null; localStorage.setItem('amatSteady2', steadyOn ? 'on' : 'off'); if (glideOn) glideFrom = { t: vnow(), yaw, pitch }; steadyFov(); show(); if (steadyOn && !glideOn) setGlide(true); }; }
 const AU = { ctx: null, on: localStorage.getItem('amatSound') !== 'off', music: localStorage.getItem('amatMusic') !== 'off', S: null, buf: new Map(), loops: new Map(), node: null, cue: null, cueAt: 0, cueLast: 0, M: null };
 fetch(MEDIA + 'sound/sound.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => { AU.S = j; }).catch(() => {});
 function auBuf(id) {                                     // a sound's decoded buffer, fetched once
