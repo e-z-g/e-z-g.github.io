@@ -512,9 +512,11 @@ function paceOf(id) {                                    // the multipliers alon
 let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS = 36; let DFPS = VFPS === 15 ? 30 : VFPS, N = 22, RING = 10;   // the walking speed (0.045 eye heights a frame at VFPS: 48 very fast (60 until the maintainer found it too fast), 36 fast, 20 medium, 15 slow; fast was 24 until the maintainer, 1 December 2026: make fast faster); walks without frame times play at VFPS, the view capped at DFPS
 // Glide by optical flow (the maintainer, 17 December 2026, Glide's blur showed ghosts, not motion blur). For a walk or
 // corner with a flow atlas (flow_interp/flow_walk.py, walks/<id>_flow.webp, listed in walks/flow.json) the shader moves
-// the two frames on show to the moment between them and blurs each pixel along its motion. On with ?flow for now
-// (?flow=30: blur over a 30th of a second, in place of a 60th).
-const FLOW_ON = new URLSearchParams(location.search).has('flow'), FLOW_SHUTTER = (v => v ? +v : 60)(new URLSearchParams(location.search).get('flow')), FLOWB = window.AMAT_FLOW !== undefined ? window.AMAT_FLOW : MEDIA + 'walks/';
+// the two frames on show to the moment between them. On for every walk and corner since 26 December 2026.
+const QS = new URLSearchParams(location.search), FLOW_ON = QS.get('flow') !== 'off', FLOW_SHUTTER = +(QS.get('flow') || 0) || 0;   // Glide's in-between pictures by the measured motion (?flow=off: whole frames only; ?flow=60: blurred along the motion over 1/60 s)
+const GLIDE_BLUR = QS.has('blur');                        // the blur of the turn and the travel, off since the maintainer, 26 December 2026: "a lot of ghosting and juddering, maybe motion blur isn't the right move"
+const flowId = id => id.replace(/_73p$/, '_73'), hasFlow = id => !!(flowList && flowList[flowId(id)]);   // a phone copy has its walk's
+const FLOWB = window.AMAT_FLOW !== undefined ? window.AMAT_FLOW : MEDIA + 'walks/';
 const FLOWS = new Map(); let flowList = null;   // at most 20 atlases (7 MB of the GPU's memory each), as the page has at most 16 walks loaded
 if (FLOW_ON) fetch(FLOWB + 'flow.json').then(r => r.ok ? r.json() : {}).then(j => { flowList = j; for (const id of [...inflight, ...queue.map(q => q.id), ...SRC.keys()]) flowFor(id); }, () => { flowList = {}; });
 // each walk's frame count, by its length (22 or 39; walks/frames.json, from toho_finish.py); 22 where not listed
@@ -710,7 +712,7 @@ function stepShare(needs) {                              // with the bytes here 
 }
 function glideEnsure(id, back, lo, hi) {                // Glide: no gap of over two frames in what it plays from lo to hi (a walk
   // played over another stretch than the route planned, as when its corner was not yet here)
-  if (PART.has(id) && !SRC.has(id)) wantFrames(id, framesOf(id, back, lo, hi, flowList && flowList[id] ? 2 : 1));
+  if (PART.has(id) && !SRC.has(id)) wantFrames(id, framesOf(id, back, lo, hi, hasFlow(id) ? 2 : 1));
 }
 function wantFrames(id, files) {                         // Glide: these frames of a walk or corner, to the front of the queue
   if (SRC.has(id)) return;
@@ -960,11 +962,12 @@ const setImg = (t, b) => { if (t.image && (t.iw !== b.width || t.ih !== b.height
 const newTex = () => { const t = new THREE.Texture(); t.flipY = false; t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; return t; };
 const ring = Array.from({ length: RING }, newTex), allTex = [];
 function flowFor(id) {                                    // a walk's flow atlas once loaded, else null (its load started)
-  if (!flowList || !flowList[id]) return null;
+  if (!hasFlow(id)) return null;
+  id = flowId(id);
   let f = FLOWS.get(id);
   if (f) { FLOWS.delete(id); FLOWS.set(id, f); return f.tex ? f : null; }   // the most recent last
   f = { ...flowList[id], tex: null }; FLOWS.set(id, f);
-  for (const [k, g] of FLOWS) { if (FLOWS.size <= 20) break; if (g.tex) g.tex.dispose(); FLOWS.delete(k); }   // 7 MB of the GPU's memory each
+  for (const [k, g] of FLOWS) { if (FLOWS.size <= (PHONE ? 12 : 20)) break; if (g.tex) g.tex.dispose(); FLOWS.delete(k); }   // 7 MB of the GPU's memory each
   fetch(FLOWB + id + '_flow.webp').then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
     .then(b => createImageBitmap(b, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }))
     .then(bm => { const t = newTex(); t.image = bm; t.needsUpdate = true; f.tex = t; f.rows = Math.ceil((f.n - 1) / f.cols); }, e => console.error('flow', id, e));
@@ -1042,7 +1045,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   if (p.err) { console.error('walk failed', p.err); walking = null; p.close(); wsphere.visible = false; busy = false; if (w.leaveShuts) V[401] = 0; go(w.to); return; }
   if (w.t0 === null) {                                   // waiting for the first frames: the cube stays on show
     if (!(p.got[0] && (p.got[Math.min(2, p.n - 1)] || p.dec === null))) { if (p.nudge) p.nudge(); return; }
-    if (FLOW_ON && glideOn && flowList && flowList[w.vid] && !flowFor(w.vid) && now - (w.flowWait || (w.flowWait = now)) < 3000) return;   // Glide waits up to 3 s for the walk's flow
+    if (FLOW_ON && glideOn && hasFlow(w.vid) && !flowFor(w.vid) && now - (w.flowWait || (w.flowWait = now)) < 3000) return;   // Glide waits up to 3 s for the walk's flow
     w.t0 = now; w.tFirst = now; w.k = 0;
     if (w.quat) wsphere.quaternion.copy(w.quat); else wsphere.rotation.set(0, Math.PI - w.heading * Math.PI / 180, 0);      // the walk's ahead (its -z) along its game heading (or a close-up's hotspot)
     { const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? p.n - 1 : 0] : 1; }
@@ -1057,7 +1060,7 @@ function stepWalk(now, ticks) {                           // ticks: render ticks
   if (k !== w.k) { const before = wmat.uniforms.map.value; w.k = k; wmat.uniforms.fOn.value = 0; wmat.uniforms.map.value = p.got[k]; wmat.uniforms.map2.value = w.blur ? (p.got[k - 1] || before) : p.got[k]; wmat.uniforms.mixv.value = w.blur ? 0.45 : 0; p.feed(k + RING - (w.blur ? 3 : 1)); w.shownAt = now; const g = SGAIN[w.vid]; wmat.uniforms.gain.value = g ? g[w.back ? NN - 1 - k : k] : 1; }
   if (glideOn && w.T && !w.blur) {                       // Glide: the frame blended into the next by the time between them
     const k1 = w.k + 1;
-    if (k1 < NN && p.got[k1]) { wmat.uniforms.map2.value = p.got[k1]; wmat.uniforms.mixv.value = Math.max(0, Math.min(1, (now - w.t0 - w.T[w.k]) / Math.max(1, w.T[k1] - w.T[w.k]))); flowSet(w, p.order[w.k], p.order[k1], w.T[k1] - w.T[w.k]); }
+    if (k1 < NN && p.got[k1]) { wmat.uniforms.map2.value = p.got[k1]; wmat.uniforms.mixv.value = Math.max(0, Math.min(1, (now - w.t0 - w.T[w.k]) / Math.max(1, w.T[k1] - w.T[w.k]))); flowSet(w, p.order[w.k], p.order[k1], w.T[k1] - w.T[w.k]); if (!wmat.uniforms.fOn.value) wmat.uniforms.mixv.value = 0; }   // no measured motion: the frame whole, never two dissolved
     else { wmat.uniforms.mixv.value = 0; wmat.uniforms.fOn.value = 0; }
   }
   // Glide hands on the moment the last frame is wholly on show (its blend reaches it at T[NN - 1]); a last frame held
@@ -1963,7 +1966,7 @@ function glideWant() {                                   // the route's frames a
   const behind = !!walking && !(routeNeeds[0] || []).every(needReady);   // the next step not here while one plays: every other frame
   holdLoad = true;                                       // queued last step first, so the next step is at the front: started one by one, the farthest came first
   try { for (let i = routeNeeds.length - 1; i >= 0; i--) for (const nd of [...routeNeeds[i]].reverse()) {
-    const [id, back, lo, hi] = nd; wantFrames(id, framesOf(id, back, lo, hi, behind && flowList && flowList[id] ? 2 : 1));
+    const [id, back, lo, hi] = nd; wantFrames(id, framesOf(id, back, lo, hi, behind && hasFlow(id) ? 2 : 1));
   } } finally { holdLoad = false; }
   loadAll();
 }
@@ -2086,6 +2089,10 @@ function rangeFor(a, b, w, lo) {                        // the frames of walk w 
   }
   return { lo: glideOn && cornersOn ? lo : 0, hi, corner };
 }
+function cutShare(c, b) {                               // the share of the walk out where corner c hands on to it
+  const r = route.find(r => r.from === b), nw = r && walkFor(b, r.s.to), e = nw && WJ[nw[0]]; if (!e || !e.st || e.st.length !== c.nout) return c.fout;
+  const st = e.stc || (e.stc = stCapped(e.st)); return nw[2] ? 1 - st[c.nout - 1 - c.kout] : st[c.kout];
+}
 function cornerHandoff(w) {                              // the walk in at its corner frame: the corner clip in its place
   const c = w.cornerNext, b = w.to; if (!(glideOn ? stepGo([[c.id, c.back, 0, c.n - 1]]) : playable(c.id, c.back, 0, c.n - 1))) return false;
   seen.add(b); walking = null; w.p.close();
@@ -2093,7 +2100,7 @@ function cornerHandoff(w) {                              // the walk in at its c
   const rg = w.p.ring === ring ? ringB() : ring, plan = walkPlan(c.id, c.n, c.back), pp = takePre(c.id, rg, c.back, plan);
   const L = { t: Math.round(performance.now()), from: w.vid, to: b, dy: 0, handoff: true, corner: c.id }; autoLog.push(L); if (autoLog.length > 200) autoLog.shift();
   walking = { p: pp || player(gsrc(c.id), c.back, c.n, rg, plan && plan.idx), to: b, leaveShuts: false, heading: c.h, k: -1, t0: null, stalls: 0, tClick: performance.now(), vid: c.id, back: c.back, prepared: !!pp,
-    quat: c.p ? quatOf(c.h, c.p) : null, corner: c, ux: [c.fin, 1 + c.fout] };
+    quat: c.p ? quatOf(c.h, c.p) : null, corner: c, ux: [w.ux ? w.ux[1] : c.fin, 1 + cutShare(c, b)] };   // from where the walk in was cut to where the walk out starts, by the walks' present times
   walking.T = plan ? plan.T : null; walking.X = plan ? plan.X : null; keepFew(c.id);
   go(b, true, false).then(() => { if (walking && cubeNow()) cubeNow().visible = false; autoWant(); });
   swing(walking, 0, 0, false);                           // the walk out readied while the corner plays
@@ -2249,10 +2256,10 @@ function glideView(now) {                                // the view along the l
   if (glidePrevY !== null && dt > 0) {
     const rate = (((ty - glidePrevY) % 360 + 540) % 360 - 180) / dt, want = Math.max(-30, Math.min(30, rate * 0.5));   // (a quarter, at most 15, until the maintainer: more dramatic)
     bankF += (want - bankF) * Math.min(1, dt / 0.3);
-    wmat.uniforms.yblur.value = Math.max(-0.04, Math.min(0.04, rate / 30 * Math.PI / 180));   // motion blur: the turn in a 30th of a second
+    wmat.uniforms.yblur.value = GLIDE_BLUR ? Math.max(-0.04, Math.min(0.04, rate / 30 * Math.PI / 180)) : 0;   // motion blur: the turn in a 30th of a second
   }
   if (du !== null && dt > 0 && du >= 0 && du < 1) glideV += (Math.min(2, du / dt) - glideV) * Math.min(1, dt / 0.3);   // eye heights a second
-  wmat.uniforms.mblur.value = 0.03 * Math.min(0.9, glideV); wmat.uniforms.fdir.value = walking && walking.back ? -1 : 1;   // and the travel: 0.03 radian a second at 1 eye height a second
+  wmat.uniforms.mblur.value = GLIDE_BLUR ? 0.03 * Math.min(0.9, glideV) : 0; wmat.uniforms.fdir.value = walking && walking.back ? -1 : 1;   // and the travel: 0.03 radian a second at 1 eye height a second
   glidePrevY = ty; roll = bankF;
   yaw = ty + glideOff; pitch = Math.max(-89, Math.min(89, tp + glideOffP)); glideLast = { yaw, pitch };
 }
@@ -3160,6 +3167,7 @@ fetch(MEDIA + 'walks/compare.json', { cache: 'no-cache' }).then(r => r.ok ? r.js
 }).catch(() => {});
 fetch(MEDIA + 'walks/corners.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(j => {   // Glide's corners (see cornerFor)
   if (!j) return; CORN = {};
+  for (const k in j) if (j[k].bad) delete j[k];          // set aside: a walk beside it was rendered again, and the picture jumped up to 5 degrees at the join (26 December 2026); Glide goes through the node
   for (const [k, c] of Object.entries(j)) {              // each corner both ways: the other way round it plays backwards
     WJ[c.id] = { a: c.node, b: c.node, h: c.h, p: c.p, n: c.n, len: c.len, st: c.st, length: c.length, key: k, fin: c.fin, fout: c.fout };
     const [a, n, b] = k.split('>'); CORN[k] = { ...c, back: false };
