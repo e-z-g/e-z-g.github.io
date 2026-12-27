@@ -585,7 +585,7 @@ function walkPlan(id, n, back, lo = 0, hi = n - 1) {   // lo, hi: play-order fra
   // keeps its times (its speed is the point, and its blur hides the beat)
   if (cap && speedMul === 1 && !glideOn) return { idx: null, T: null, oneEach: true, key: 'each' };
   const T = walkTimes(id, n, back); if (!T) return null;
-  const gap = 1000 / (cap ? DFPS : PHONE ? 20 : 30) - 2, idx = [lo], s = gsrc(id), use = k => !s || !s.part || s.req.has(back ? n - 1 - k : k);   // Glide: only the frames asked for
+  const gap = 1000 / (cap ? DFPS : PHONE ? 20 : glideOn ? 60 : 30) - 2, idx = [lo], s = gsrc(id), use = k => !s || !s.part || s.req.has(back ? n - 1 - k : k);   // Glide: only the frames asked for
   for (let k = lo + 1; k < hi; k++) if (use(k) && T[k] - T[idx[idx.length - 1]] >= gap) idx.push(k);
   if (idx.length > 1 && T[hi] - T[idx[idx.length - 1]] < gap / 2) idx.pop();
   idx.push(hi);
@@ -920,23 +920,16 @@ vec3 both(vec3 w) {                                       // one direction from 
   return c; }
 void main(){ vec3 d = normalize(vD), w = vec3(d.x, -d.y, -d.z);       // the walk's right, down, forward
   vec3 c;
-  if (fOn > 0.5) {                                        // Glide by optical flow: both frames moved to the moment shown, and blurred along their motion
-    vec3 wb = vec3(-w.x, w.y, -w.z); vec2 s0 = sq(w), s1 = sq(wb); float t = mixv;
-    vec2 A0 = chain(s0, 0.0, fA), B0 = chain(s0, 0.0, fB), A1 = chain(s1, 1.0, fA), B1 = chain(s1, 1.0, fB);   // per square: to the next frame, and from it back
-    vec2 P0 = -(1.0 - t) * t * A0 + t * t * B0, Q0 = (1.0 - t) * (1.0 - t) * A0 - t * (1.0 - t) * B0;   // the moment's flows to each frame (Super SloMo's estimate)
-    vec2 P1 = -(1.0 - t) * t * A1 + t * t * B1, Q1 = (1.0 - t) * (1.0 - t) * A1 - t * (1.0 - t) * B1;
-    vec2 V0 = 0.5 * (A0 - B0) * fblur, V1 = 0.5 * (A1 - B1) * fblur;   // the streak: the motion over the shutter
+  if (fOn > 0.5) {                                        // Glide by optical flow: the nearer of the two frames moved to the moment shown. (The mean of both is softer than either, and the sharpness pulsed at the video's rate; the maintainer, 26 December 2026: "it feels like the frame rate has dropped".) One square a pixel, one frame read
+    float side = w.z < 0.0 ? 1.0 : 0.0, t = mixv; vec2 f0 = sq(side > 0.5 ? vec3(-w.x, w.y, -w.z) : w);
+    vec2 A = chain(f0, side, fA), B = chain(f0, side, fB), P = t < 0.5 ? t * (t * B - (1.0 - t) * A) : (1.0 - t) * ((1.0 - t) * A - t * B);   // the moment's flow to that frame (Super SloMo's estimate)
     float n = (fblur > 0.0 || yblur != 0.0) ? nb : 1.0, j = n > 1.0 ? fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) : 0.5;
-    c = vec3(0.0);
+    vec2 V = 0.5 * (A - B) * fblur; c = vec3(0.0);        // ?flow=N: a streak over the shutter
     for (int i = 0; i < 7; i++) {
       if (float(i) >= n) break;
-      float u = (float(i) + j) / n - 0.5, b = yblur * u;
-      vec3 q = vec3(w.x * cos(b) + w.z * sin(b), w.y, -w.x * sin(b) + w.z * cos(b)), qb = vec3(-q.x, q.y, -q.z);
-      vec2 f0 = sq(q) + u * V0, f1 = sq(qb) + u * V1;
-      vec3 c0 = mix(look(map, f0 + P0, 0.0), look(map2, f0 + Q0, 0.0), t), c1 = mix(look(map, f1 + P1, 1.0), look(map2, f1 + Q1, 1.0), t) * (1.0 - backBlack);
-      c += mix(c1, c0, smoothstep(-0.0005, 0.0005, q.z));
+      vec2 f = f0 + P + ((float(i) + j) / n - 0.5) * V; c += t < 0.5 ? look(map, f, side) : look(map2, f, side);
     }
-    c /= n;
+    c *= (1.0 - backBlack * side) / n;
   } else if (mblur > 0.0 || yblur != 0.0) {               // Glide's motion blur
     vec3 F = vec3(0.0, 0.0, fdir), t = F - w * dot(w, F); float st = length(t); t = st > 1e-5 ? t / st : vec3(0.0);
     c = vec3(0.0); float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);   // a per-pixel offset: noise, not copies
@@ -968,15 +961,15 @@ function flowFor(id) {                                    // a walk's flow atlas
   if (f) { FLOWS.delete(id); FLOWS.set(id, f); return f.tex ? f : null; }   // the most recent last
   f = { ...flowList[id], tex: null }; FLOWS.set(id, f);
   for (const [k, g] of FLOWS) { if (FLOWS.size <= (PHONE ? 12 : 20)) break; if (g.tex) g.tex.dispose(); FLOWS.delete(k); }   // 7 MB of the GPU's memory each
-  fetch(FLOWB + id + '_flow.webp').then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
+  fetch(FLOWB + id + '_flow.webp?v=' + f.scale).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
     .then(b => createImageBitmap(b, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }))
-    .then(bm => { const t = newTex(); t.image = bm; t.needsUpdate = true; f.tex = t; f.rows = Math.ceil((f.n - 1) / f.cols); }, e => console.error('flow', id, e));
+    .then(bm => { const t = newTex(); t.image = bm; t.needsUpdate = true; renderer.initTexture(t); f.tex = t; f.rows = Math.ceil((f.n - 1) / f.cols); }, e => console.error('flow', id, e));
   return null;
 }
 // a walk's frames in play order: decoded up to RING - 1 ahead of the one on show into a ring of textures (WebCodecs), or all
 // of them first (the old way)
 let ring2 = null; const ringB = () => ring2 || (ring2 = Array.from({ length: RING }, newTex));
-function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these frames (play order), all key frames
+function player(src, back, n = N, rg = ring, idx = null, soft = false) {   // idx: only these frames (play order), all key frames; soft: one frame now, the rest a few draws apart (preMore)
   let order = [...Array(n).keys()]; if (back) order.reverse(); if (idx) { order = idx.map(k => order[k]); n = order.length; }
   const p = { ring: rg, n, got: [], fed: 0, out: 0, err: null, flushed: false, dec: null, lastOut: performance.now(), close() {}, order };   // order: the file's frame for each shown
   if (src.blob) {                                        // the old way: every frame first
@@ -984,7 +977,7 @@ function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these 
     p.feed = () => {}; return p;
   }
   p.dec = new VideoDecoder({ output: f => { const i = p.out++; p.lastOut = performance.now();
-      createImageBitmap(f, PHONE ? { imageOrientation: 'flipY', resizeWidth: 1920, resizeHeight: 960, resizeQuality: 'medium' } : { imageOrientation: 'flipY' }).then(b => { f.close(); if (p.closed) { b.close(); return; } const t = rg[i % RING]; setImg(t, b); t.fi = i; t.fp = p; p.got[i] = t; }, e => { f.close(); p.err = e; }); },
+      createImageBitmap(f, PHONE ? { imageOrientation: 'flipY', resizeWidth: 1920, resizeHeight: 960, resizeQuality: 'medium' } : { imageOrientation: 'flipY' }).then(b => { f.close(); if (p.closed) { b.close(); return; } const t = rg[i % RING]; setImg(t, b); t.fi = i; t.fp = p; if (glideOn) renderer.initTexture(t); p.got[i] = t; }, e => { f.close(); p.err = e; }); },   // Glide: onto the card as it is decoded, not several at a clip's first draw
     error: e => { p.err = e; } });
   p.dec.configure(src.config);
   p.feed = upto => {
@@ -997,7 +990,7 @@ function player(src, back, n = N, rg = ring, idx = null) {   // idx: only these 
     if (p.dec && p.fed > p.out && p.dec.decodeQueueSize === 0 && performance.now() - p.lastOut > 60 && !p.nudging) { p.nudging = true; p.dec.flush().catch(() => {}).finally(() => { p.nudging = false; p.lastOut = performance.now(); }); }
   };
   p.close = () => { p.closed = true; try { p.dec.close(); } catch (e) {} };
-  p.feed(RING - 1);
+  p.feed(soft ? 0 : RING - 1);
   return p;
 }
 // a move: the walk from here to there played, then there's own picture; with no walk (or walks off), the node
@@ -1615,7 +1608,7 @@ renderer.setAnimationLoop((tx, xrFrame) => {
   let ticks = null;
   if (xrFrame) vrFollow(xrFrame);
   if (cap && !renderer.xr.isPresenting) { const slot = Math.floor(t * DFPS / 1000); if (slot === lastSlot) return; ticks = lastSlot < 0 ? 1 : Math.min(3, slot - lastSlot); lastSlot = slot; }
-  stepClose(t); stepWalk(vnow(t), ticks); stepDoor(t); stepWoman(); stepLoops(); stepMBox(t); showHeading();
+  stepClose(t); stepWalk(vnow(glideOn && !xrFrame ? tx : t), ticks); stepDoor(t); stepWoman(); stepLoops(); stepMBox(t); showHeading();
   if (!closing && !inClose && !mbox) look();
   if (fading) {
     const f = Math.min(1, (performance.now() - fading.t0) / 350);
@@ -1985,7 +1978,11 @@ function glideRate() {                                   // Glide's clock: slowe
 // Glide's clock (the maintainer, 17 December 2026): the walks are timed by it, and it runs at half speed while the next
 // step is still loading, so Glide slows in place of stopping at a node. Out of Glide it runs at the real rate.
 let vClock = null, vReal = null, vRate = 1;
-function vnow(real = performance.now()) {
+// In Glide it moves once a draw, by the draw's time (the main loop passes it), so the picture and the camera have one
+// time. The camera read the clock itself after a change of clip had taken some milliseconds: it went up to 2.7 times
+// its usual step in that draw and stood nearly still in the next (27 December 2026).
+function vnow(real) {
+  if (real === undefined) { real = performance.now(); if (glideOn && autoOn && vClock !== null && real - vReal < 100) return vClock; }
   if (vClock === null) { vClock = vReal = real; return real; }
   const dt = Math.max(0, Math.min(100, real - vReal)); vReal = Math.max(vReal, real);
   vRate += ((glideOn && autoOn ? glideRate() : 1) - vRate) * Math.min(1, dt / 500);
@@ -2001,9 +1998,20 @@ function takeStep(from) {                                // the route's first st
 // the next walk's first frames decoded into the other ring of textures while this one plays, so the hand-off waits
 // for nothing (once this walk's own first frame is on show: until then the other ring may hold the frame on show)
 let pre = null;                                          // { id, rg, back, p }
+// a corner still loading as its walk began, taken up once it is loaded: the walk then ends at the corner's cut. Glide's
+// first walk always went on to its node, and at MACA 1, off the bridge, its speed fell by more than half in one draw.
+function lateCorner(w) {
+  if (!glideOn || !cornersOn || w.cornerNext || w.corner || !w.T || !w.X || w.blur || zipChain) return;
+  const r = route[0]; if (!r || r.from !== w.to) return;
+  const c = cornerFor(w.back ? w.wy : w.wx, w.to, r.s.to), nw = c && walkFor(w.to, r.s.to), n = wn(w.vid);
+  if (!c || c.nin !== n || !nw || !gsrc(c.id) || !stepGo([[c.id, c.back, 0, c.n - 1]])) return;
+  const q = w.p.order.indexOf(w.back ? n - 1 - c.kin : c.kin); if (q < w.k + 4 || q >= w.p.n - 1) return;   // the cut still ahead, and one of the frames shown
+  const x = w.X[q]; w.p.n = q + 1; w.T = w.T.slice(0, q + 1); w.X = w.X.slice(0, q + 1).map(v => v / x); w.ux = [w.ux[0], w.ux[0] + x * (w.ux[1] - w.ux[0])]; w.cornerNext = c;
+}
 function prepNext() {
   const w = walking;
   if (!w || w.t0 === null || !w.p.ring) return;
+  lateCorner(w);
   let nw, plan;
   if (w.cornerNext) { const c = w.cornerNext; nw = [c.id, c.h, c.back]; glideEnsure(c.id, c.back, 0, c.n - 1); plan = walkPlan(c.id, c.n, c.back); }   // a glide corner next
   else {
@@ -2018,10 +2026,14 @@ function prepNext() {
   const key = plan ? plan.key : '';
   if (pre && pre.key !== key) { pre.p.close(); pre = null; }
   if (pre) return;
-  pre = { id: nw[0], rg, back: nw[2], key, p: player(gsrc(nw[0]), nw[2], wn(nw[0]), rg, plan && plan.idx) };
+  pre = { id: nw[0], rg, back: nw[2], key, p: player(gsrc(nw[0]), nw[2], wn(nw[0]), rg, plan && plan.idx, glideOn) };
+}
+function preMore() {                                     // the clip made ready: a frame more every third draw. Nine at once, at the first draw of the clip before it, held the card up and that draw came late (27 December 2026)
+  if (!pre || !glideOn || !pre.p.nudge) return; pre.n = (pre.n || 0) + 1;
+  if (pre.n % 3 === 0) { if ((pre.p.upto || 0) < RING - 1) pre.p.feed((pre.p.upto || 0) + 1); else pre.p.nudge(); }
 }
 takePre = (id, rg, back, plan) => {                            // move(): the player made ahead, if it is this walk's; any other one stopped
-  const q = pre; pre = null; if (!q) return null;
+  const q = pre; pre = null; if (!q) return null; if (q.id === id && q.p.dec) q.p.feed(RING - 1);
   if (q.id === id && q.rg === (rg || ring) && q.back === back && q.key === (plan ? plan.key : '')) return q.p;
   q.p.close(); return null;
 };
@@ -2114,7 +2126,7 @@ function swing(w, h, p, steer = true) {              // the view eased round to 
     if (w.t0 !== null && w.k >= 0) {                     // the frame shown, and the way to the next once it is decoded
       const N = w.p.n - 1, frac = w.k < N && w.p.got[w.k + 1] ? Math.min(1, (vnow() - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0;
       const t = w.T ? Math.min(1, Math.max(0, (vnow() - w.t0) / w.T[N])) : Math.min(1, (w.k + frac) / N), e = t * t * (3 - 2 * t); if (steer) { yaw = y0 + dy * e; pitch = p0 + (p - p0) * e; }
-      prepNext();
+      prepNext(); preMore();
     }
     requestAnimationFrame(f);
   };
@@ -2220,8 +2232,8 @@ function glideView(now) {                                // the view along the l
       }
       else { const N = w.p.n - 1; f = Math.min(1, (Math.max(0, w.k) + (w.k < N ? Math.min(1, (now - (w.shownAt || w.t0)) * (w.oneEach ? DFPS : VFPS) / 1000) : 0)) / N); }
     }
-    const x = w.ux ? w.ux[0] + f * (w.ux[1] - w.ux[0]) : f, j = Math.floor(x), i2 = (i + j) % L, fx = x - j;   // a corner runs from the walk in to the walk out
-    u = D[i2] + fx * (D[i2 + 1] - D[i2]) + (i + j >= L ? tot : 0);
+    const U = x => { const j = Math.floor(x), i2 = (i + j) % L; return D[i2] + (x - j) * (D[i2 + 1] - D[i2]) + (i + j >= L ? tot : 0); };   // the place at a share of the way; past 1 on the next walk
+    const [x0, x1] = w.ux || [0, 1]; u = U(x0) + f * (U(x1) - U(x0));   // even by distance: by shares, a corner between a long walk and a short one went fast, then slow
   } else if (glideU !== null) u = glideU;               // between walks (a hand-off waiting): held where the last walk ended
   else if (here && cyc.includes(here)) u = D[cyc.indexOf(here)];
   if (u === null) return;
