@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unstretch</title>
+<!--
+  Unstretch: takes the wide-angle stretch out of people at the edges of a photo,
+  and keeps the straight things in the room straight while it does.
+
+  WHY ONE FORMULA IS NOT ENOUGH
+  ─────────────────────────────
+  A phone's ultra-wide picture is rectilinear: every straight line in the room
+  is straight in the picture. The price is that anything away from the middle is
+  stretched, by 1/cos² of its angle outwards and only 1/cos across, so at 13 mm
+  a face near a corner is a quarter longer one way than the other.
+
+  Nothing that treats the whole frame alike can fix that without bending lines.
+  The first attempt was a Panini projection, which cured the bodies and put a
+  visible bow in a curtain rod that had been straight. More of it bent the rod
+  more. So the picture is laid on a grid and each part asks for what it wants
+  (the idea is Shih, Lai and Liang's, "Distortion-Free Wide-Angle Portraits on
+  Camera Phones", 2019, with the regions and lines drawn by hand, not found):
+
+    • the background asks, weakly, to be a Panini projection;
+    • inside a people box it asks, strongly, to be stereographic. That one is
+      conformal: no stretch in any direction at any point. Panini on its own
+      left a head near a top corner 16% stretched on the diagonal, because it
+      only undoes the sideways part;
+    • a marked line asks, very strongly, to be straight, at whatever angle suits;
+    • everything asks to be smooth, so no seam shows between those.
+
+  Nobody is reshaped individually. A box says where the lens's formula is to be
+  followed exactly, and the formula knows only the angle from the lens's axis.
+
+  HOW IT IS SOLVED (and why it keeps up with a dragged slider)
+  ───────────────────────────────────────────────────────────
+  Those wishes are one least-squares problem. Without the lines, x and y separate
+  and share a matrix K that depends only on the boxes: banded, factored once.
+  A line couples x to y, through a direction that is not known until the answer
+  is, so it has to be iterated. Doing that on the full grid took seconds. Instead
+  K⁻¹ is applied once to each sample point of each line, after which the whole
+  iteration happens between the sample points alone, a couple of hundred numbers,
+  and the grid is only updated at the end (Woodbury). It starts from the same
+  place every time, so the picture depends on the settings and not on the route
+  taken to them.
+
+  The weights (0.12 background, 3 people, 30 lines) were tuned on a grid of 60
+  cells across the short side. The bend penalty is a second difference, which
+  grows with the square of the cell, so it is rescaled by N/60; the rest do
+  not depend on the grid.
+
+  The warped grid is drawn directly, as triangles, so nothing has to be inverted.
+
+  Everything runs here; the photo is not uploaded anywhere. No dependencies, and
+  it opens from file://.
+-->
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark}
+body{margin:0;background:#0a0a0a;color:#e5e5e5;font-family:system-ui,-apple-system,sans-serif;font-size:.9rem;line-height:1.45}
+[hidden]{display:none!important}
+.wrap{max-width:1180px;margin:auto;padding:1.2rem 1rem 3rem}
+h1{font-size:1.5rem;margin:0 0 .2rem}
+.sub{color:#999;margin:0 0 1rem}
+.drop{display:block;border:2px dashed #3a3a3a;border-radius:.7rem;padding:4rem 1rem;text-align:center;cursor:pointer;color:#aaa}
+.drop:hover,.over .drop{border-color:#7eb8f7}
+.drop b{display:block;color:#e5e5e5;font-size:1.05rem;margin-bottom:.3rem}
+.file{position:absolute;opacity:0;width:1px;height:1px}
+.file:focus-visible+*{outline:2px solid #7eb8f7;outline-offset:2px}
+.stage{background:#0a0a0a;padding:.5rem 0}
+.panes{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}
+.pane{min-width:0}
+.pane h2{font-size:.8rem;font-weight:600;color:#999;margin:0 0 .3rem}
+.hold{height:min(66vh,760px);display:flex;align-items:center;justify-content:center;background:#121212;border-radius:.4rem;overflow:hidden}
+canvas{display:block}
+#mark{touch-action:none;cursor:crosshair}
+.bar{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin:.55rem 0 0}
+button,.btn,select{font:inherit;color:#e5e5e5;background:#1c1c1c;border:1px solid #3a3a3a;border-radius:.45rem;padding:.45rem .75rem;min-height:2.4rem;cursor:pointer}
+.btn{display:inline-flex;align-items:center}
+button:hover,.btn:hover{border-color:#666}
+button:disabled{color:#666;border-color:#262626;cursor:default}
+button[aria-pressed=true]{background:#24405c;border-color:#7eb8f7}
+button.main{background:#e5e5e5;color:#0a0a0a;border-color:#e5e5e5;font-weight:600}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #7eb8f7;outline-offset:2px}
+#views{display:none}
+.hint{color:#aaa;margin:.55rem 0 0;min-height:1.4em}
+.msg{color:#f8a3a3;margin:.6rem 0;white-space:pre-wrap}
+.sets{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:1rem 1.6rem;margin-top:1rem;border-top:1px solid #242424;padding-top:1rem}
+.set label{display:flex;justify-content:space-between;gap:.6rem;font-weight:600}
+.set output{font-weight:400;color:#7eb8f7;font-variant-numeric:tabular-nums}
+.set input[type=range]{width:100%;margin:.35rem 0 .1rem;accent-color:#7eb8f7}
+.set small{display:block;color:#8d8d8d}
+.checks label{display:flex;gap:.5rem;align-items:center;font-weight:400;justify-content:flex-start;padding:.25rem 0}
+.checks input{width:1.1rem;height:1.1rem;accent-color:#7eb8f7}
+@media(max-width:760px){
+  .wrap{padding:.7rem .7rem 3rem}
+  h1{font-size:1.2rem}
+  .loaded .sub{display:none}
+  /* the picture stays on screen while the sliders below it are moved */
+  .stage{position:sticky;top:0;z-index:2;border-bottom:1px solid #242424}
+  .panes{display:block}
+  .pane h2{display:none}
+  .hold{height:50vh;height:50svh}
+  #views{display:flex}
+  .stage[data-view=mark] .res,.stage[data-view=result] .mk{display:none}
+  .stage[data-view=result] .marktools{display:none}
+}
+</style></head>
+<body>
+<div class="wrap" id="wrap">
+  <h1>Unstretch</h1>
+  <p class="sub">Fixes people stretched at the edges of a wide-angle photo, and keeps the straight lines straight. The photo stays on your device.</p>
+
+  <input type="file" class="file" id="file" accept="image/*" aria-label="Choose a photo">
+  <label class="drop" id="drop" for="file"><b>Choose a photo</b>or drop or paste one here</label>
+  <p class="msg" id="msg" role="alert" hidden></p>
+
+  <main id="app" hidden>
+    <div class="stage" id="stage" data-view="mark">
+      <div class="panes">
+        <section class="pane mk"><h2>Original: mark it up here</h2><div class="hold" id="holdM"><canvas id="mark" aria-label="Original photo, with people boxes and straight lines"></canvas></div></section>
+        <section class="pane res"><h2>Corrected</h2><div class="hold" id="holdR"><canvas id="result" role="img" aria-label="Corrected photo"></canvas></div></section>
+      </div>
+      <div class="bar" id="views">
+        <button data-view="mark" aria-pressed="true">Mark</button>
+        <button data-view="result" aria-pressed="false">Corrected</button>
+      </div>
+      <div class="bar marktools">
+        <button data-tool="box" aria-pressed="true">Box people</button>
+        <button data-tool="line" aria-pressed="false">Keep a line straight</button>
+        <button id="del" disabled>Delete</button>
+        <button id="undo" disabled>Undo</button>
+      </div>
+    </div>
+    <p class="hint" id="hint"></p>
+    <div class="bar">
+      <button class="main" id="save">Save photo</button>
+      <button id="cmp">Hold to see the original</button>
+      <button id="reset">Reset settings</button>
+      <label class="btn" for="file">Another photo</label>
+    </div>
+    <p class="hint" id="status" role="status"></p>
+    <div class="sets" id="sets"></div>
+  </main>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const FRAME = Math.hypot(36, 24);      // the diagonal a "35 mm equivalent" is measured against
+
+// ── settings ────────────────────────────────────────────────────────────────
+const pct = v => Math.round(v * 100) + '%';
+const SLIDERS = [
+  ['mm', 'Lens', 8, 50, .5, 13, v => v + ' mm', 'Full-frame equivalent. A phone’s 0.5× is about 13, its 1× about 24 to 26.'],
+  ['people', 'People: corner stretch', 0, 1, .05, 1, pct, 'How fully the people boxes are freed of stretch in every direction. At 0% they get only the sideways correction.'],
+  ['side', 'Whole photo: sideways stretch', 0, 2.5, .05, 1, pct, '100% is an even correction. Past that, people start to look narrow.'],
+  ['hold', 'Hold marked lines', 0, 1, .05, 1, pct, 'How firmly the lines you draw are kept straight.'],
+  ['barrel', 'Barrel or pincushion', -.3, .3, .01, 0, v => (v > 0 ? '+' : '') + Math.round(v * 100), 'Applied first, for a lens that bends lines itself. Up straightens lines that bulge outwards. Most phone photos need 0.'],
+];
+const DEF = Object.fromEntries(SLIDERS.map(s => [s[0], s[5]]));
+const S = { ...DEF, crop: 'same', upright: true, grid: false, exif: true };
+for (const [k, name, min, max, step, , fmt, help] of SLIDERS) {
+  const d = document.createElement('div'); d.className = 'set';
+  d.innerHTML = `<label for="s-${k}">${name}<output id="o-${k}" for="s-${k}"></output></label>
+    <input type="range" id="s-${k}" min="${min}" max="${max}" step="${step}" aria-describedby="h-${k}"><small id="h-${k}">${help}</small>`;
+  $('sets').append(d);
+  $('s-' + k).oninput = e => { S[k] = +e.target.value; $('o-' + k).textContent = fmt(S[k]); showResult(); queue(); };
+}
+{
+  const d = document.createElement('div'); d.className = 'set checks';
+  d.innerHTML = `<label for="crop">Crop <select id="crop"><option value="same">Same shape as the photo</option><option value="1">Square</option><option value="0.8">4:5</option><option value="1.25">5:4</option><option value="none">Don’t crop</option></select></label>
+    <label><input type="checkbox" id="upright" checked> Keep near-vertical lines vertical</label>
+    <label><input type="checkbox" id="grid"> Show a grid over the result</label>
+    <label><input type="checkbox" id="exif" checked> Keep the photo’s date, place and camera details</label>`;
+  $('sets').append(d);
+  $('crop').onchange = e => { S.crop = e.target.value; showResult(); queue(); };
+  for (const k of ['upright', 'grid', 'exif']) $(k).onchange = e => { S[k] = e.target.checked; if (k !== 'exif') showResult(); queue(); };
+}
+function syncSliders() {
+  for (const [k, , , , , , fmt] of SLIDERS) { $('s-' + k).value = S[k]; $('o-' + k).textContent = fmt(S[k]); }
+}
+syncSliders();
+
+// ── state ───────────────────────────────────────────────────────────────────
+// Lengths are in short sides of the photo, from its middle. Marks are fractions
+// of the photo's width and height: {t:'box'|'line', a:[x,y], b:[x,y]}.
+let photo = null;     // {w,h,A,B,name,exif,mmRead}
+let marks = [], sel = -1, tool = 'box', undo = [];
+let G = null, sol = null, rect = null, comparing = false;
+
+// ── the solver ──────────────────────────────────────────────────────────────
+const N = 46;
+function makeGrid(A, B) {
+  const nx = Math.round(A * N) + 1, ny = Math.round(B * N) + 1, n = nx * ny;
+  const hx = A / (nx - 1), hy = B / (ny - 1);
+  const id = nx <= ny ? (i, j) => j * nx + i : (i, j) => i * ny + j;   // the short way first keeps the band narrow
+  const x = new Float64Array(n), y = new Float64Array(n), edges = [], bends = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = id(i, j); x[k] = i * hx - A / 2; y[k] = j * hy - B / 2;
+    if (i + 1 < nx) edges.push(k, id(i + 1, j));
+    if (j + 1 < ny) edges.push(k, id(i, j + 1));
+    if (i && i + 1 < nx) bends.push(id(i - 1, j), k, id(i + 1, j));
+    if (j && j + 1 < ny) bends.push(id(i, j - 1), k, id(i, j + 1));
+  }
+  return { A, B, nx, ny, n, hx, hy, id, x, y, edges, bends, bw: 2 * Math.min(nx, ny), mid: id(nx >> 1, ny >> 1), key: '' };
+}
+function erf(x) {
+  const t = 1 / (1 + .3275911 * Math.abs(x));
+  const r = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - .284496736) * t + .254829592) * t * Math.exp(-x * x);
+  return x < 0 ? -r : r;
+}
+const BEND = (N / 60) ** 2;            // see the header
+function factor() {
+  const boxes = marks.filter(m => m.t === 'box' && isReal(m));
+  const key = JSON.stringify([boxes.map(b => [b.a, b.b]), S.people]);
+  if (G.key === key) return;
+  const { n, bw, A, B } = G, s = Math.SQRT2 * 2 / 60, w = bw + 1;
+  const m = new Float64Array(n), W = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    let out = 1;
+    for (const { a, b } of boxes) {
+      const f = (v, p, q, L) => .5 * (erf((v - (Math.min(p, q) - .5) * L) / s) - erf((v - (Math.max(p, q) - .5) * L) / s));
+      out *= 1 - f(G.x[k], a[0], b[0], A) * f(G.y[k], a[1], b[1], B);
+    }
+    m[k] = 1 - out;
+    W[k] = (.12 + m[k] * (1 + 2 * S.people)) ** 2;
+  }
+  // K, lower band by rows: L[r*w + c - r + bw]
+  const L = new Float64Array(n * w), at = (r, c, v) => { if (c <= r) L[r * w + c - r + bw] += v; };
+  const E = G.edges, D = G.bends;
+  for (let e = 0; e < E.length; e += 2) { const a = E[e], b = E[e + 1], q = W[a]; at(a, a, q); at(b, b, q); at(a, b, -q); at(b, a, -q); }
+  const c3 = [1, -2, 1];
+  for (let e = 0; e < D.length; e += 3) for (let p = 0; p < 3; p++) for (let q = 0; q < 3; q++) at(D[e + p], D[e + q], BEND * c3[p] * c3[q]);
+  at(G.mid, G.mid, 1);
+  for (let r = 0; r < n; r++) {
+    const r0 = Math.max(0, r - bw), R = r * w - r + bw;
+    for (let c = r0; c <= r; c++) {
+      const C = c * w - c + bw; let v = L[R + c];
+      for (let k = Math.max(r0, c - bw); k < c; k++) v -= L[R + k] * L[C + k];
+      L[R + c] = c === r ? Math.sqrt(v) : v / L[C + c];
+    }
+  }
+  Object.assign(G, { L, m, W, key, Z: new Map() });
+}
+function kSolve(b) {      // in place
+  const { L, n, bw } = G, w = bw + 1;
+  for (let r = 0; r < n; r++) {
+    const R = r * w - r + bw; let v = b[r];
+    for (let k = Math.max(0, r - bw); k < r; k++) v -= L[R + k] * b[k];
+    b[r] = v / L[R + r];
+  }
+  for (let r = n - 1; r >= 0; r--) {
+    const R = r * w - r + bw, v = b[r] /= L[R + r];
+    for (let k = Math.max(0, r - bw); k < r; k++) b[k] -= L[R + k] * v;
+  }
+  return b;
+}
+const fOf = () => S.mm / FRAME * Math.hypot(photo.A, photo.B);
+function wishes() {
+  const { n, x, y } = G, f = fOf(), s = S.side;
+  const T = [new Float64Array(n), new Float64Array(n)], Z = [new Float64Array(n), new Float64Array(n)];
+  for (let k = 0; k < n; k++) {
+    const X = x[k] / f, Y = y[k] / f, t = Math.atan(X), q = (s + 1) / (s + Math.cos(t)) * f;
+    T[0][k] = q * Math.sin(t); T[1][k] = q * Math.cos(t) * Y;
+    const r = Math.hypot(X, Y) + 1e-9, z = 2 * Math.tan(Math.atan(r) / 2) / r * f;
+    Z[0][k] = z * X - T[0][k]; Z[1][k] = z * Y - T[1][k];
+  }
+  return [0, 1].map(o => {
+    const b = new Float64Array(n), t = T[o], z = Z[o], E = G.edges, D = G.bends;
+    for (let e = 0; e < E.length; e += 2) {
+      const p = E[e], q = E[e + 1], v = G.W[p] * (t[q] - t[p] + S.people * G.m[p] * (z[q] - z[p]));
+      b[q] += v; b[p] -= v;
+    }
+    for (let e = 0; e < D.length; e += 3) {
+      const p = D[e], q = D[e + 1], r = D[e + 2];
+      const v = BEND * (t[p] - 2 * t[q] + t[r] + S.people * G.m[q] * (z[p] - 2 * z[q] + z[r]));
+      b[p] += v; b[q] -= 2 * v; b[r] += v;
+    }
+    b[G.mid] += t[G.mid];
+    return kSolve(b);
+  });
+}
+function cell(px, py) {   // the four nodes round a point, and their shares
+  const u = Math.min(Math.max((px + G.A / 2) / G.hx, 0), G.nx - 1.0001), v = Math.min(Math.max((py + G.B / 2) / G.hy, 0), G.ny - 1.0001);
+  const i = u | 0, j = v | 0, a = u - i, b = v - j;
+  return [G.id(i, j), G.id(i + 1, j), G.id(i, j + 1), G.id(i + 1, j + 1), (1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b];
+}
+const read = (F, c) => F[c[0]] * c[4] + F[c[1]] * c[5] + F[c[2]] * c[6] + F[c[3]] * c[7];
+const isReal = m => Math.hypot((m.a[0] - m.b[0]) * photo.A, (m.a[1] - m.b[1]) * photo.B) > .02;
+const isUpright = m => Math.abs((m.a[0] - m.b[0]) * photo.A) < Math.tan(4 * Math.PI / 180) * Math.abs((m.a[1] - m.b[1]) * photo.B);
+
+function solve() {
+  factor();
+  const P = wishes(), lines = marks.filter(m => m.t === 'line' && isReal(m));
+  if (!lines.length || !S.hold) return P;
+  // sample points, and K⁻¹ of each: kept from one solve to the next
+  const pts = [], live = new Set();
+  lines.forEach((m, l) => {
+    const key = m.a + '|' + m.b; live.add(key);
+    let c = G.Z.get(key);
+    if (!c) {
+      const dx = (m.b[0] - m.a[0]) * G.A, dy = (m.b[1] - m.a[1]) * G.B, cnt = Math.min(36, Math.max(8, Math.ceil(Math.hypot(dx, dy) * N * 1.2)));
+      c = [];
+      for (let i = 0; i < cnt; i++) {
+        const q = cell((m.a[0] - .5) * G.A + dx * i / (cnt - 1), (m.a[1] - .5) * G.B + dy * i / (cnt - 1)), z = new Float64Array(G.n);
+        for (let k = 0; k < 4; k++) z[q[k]] += q[k + 4];
+        c.push({ q, z: kSolve(z) });
+      }
+      G.Z.set(key, c);
+    }
+    c.forEach(p => pts.push({ ...p, l, cnt: c.length }));
+  });
+  for (const k of G.Z.keys()) if (!live.has(k)) G.Z.delete(k);
+
+  const m = pts.length, H = new Float64Array(m * m);
+  for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) H[i * m + j] = read(pts[j].z, pts[i].q);
+  // take each line's own mean off both sides: only the departure from it matters
+  const span = lines.map((_, l) => { const s = pts.findIndex(p => p.l === l); return [s, s + pts[s].cnt]; });
+  const centre = (F, off, step) => { for (const [s, e] of span) { let t = 0; for (let i = s; i < e; i++) t += F[off + i * step]; t /= e - s; for (let i = s; i < e; i++) F[off + i * step] -= t; } };
+  for (let i = 0; i < m; i++) centre(H, i * m, 1);
+  for (let j = 0; j < m; j++) centre(H, j, m);
+  const p0 = [0, 1].map(o => { const v = Float64Array.from(pts, p => read(P[o], p.q)); centre(v, 0, 1); return v; });
+
+  const nrm = lines.map(() => [0, 0]), M = new Float64Array(m * m), lam = new Float64Array(m);
+  let px = p0[0], py = p0[1];
+  for (let it = 0; it < 40; it++) {
+    let moved = 0;
+    lines.forEach((ln, l) => {
+      let n = [1, 0];
+      if (!(S.upright && isUpright(ln))) {
+        let xx = 0, xy = 0, yy = 0;
+        for (let i = span[l][0]; i < span[l][1]; i++) { xx += px[i] * px[i]; xy += px[i] * py[i]; yy += py[i] * py[i]; }
+        const a = .5 * Math.atan2(2 * xy, xx - yy); n = [-Math.sin(a), Math.cos(a)];
+      }
+      moved = Math.max(moved, Math.abs(n[0] * nrm[l][1] - n[1] * nrm[l][0]), it ? 0 : 1); nrm[l] = n;
+    });
+    if (moved < 1e-5) break;
+    // (1/w² + C K⁻¹ Cᵀ) λ = C p0, by Cholesky
+    for (let i = 0; i < m; i++) {
+      const a = nrm[pts[i].l]; lam[i] = a[0] * p0[0][i] + a[1] * p0[1][i];
+      for (let j = 0; j <= i; j++) { const b = nrm[pts[j].l]; M[i * m + j] = (a[0] * b[0] + a[1] * b[1]) * H[i * m + j]; }
+      M[i * m + i] += 1 / (900 * S.hold ** 6 * 50 / pts[i].cnt);
+    }
+    for (let i = 0; i < m; i++) {
+      for (let j = 0; j <= i; j++) {
+        let v = M[i * m + j]; for (let k = 0; k < j; k++) v -= M[i * m + k] * M[j * m + k];
+        M[i * m + j] = i === j ? Math.sqrt(v) : v / M[j * m + j];
+      }
+      let v = lam[i]; for (let k = 0; k < i; k++) v -= M[i * m + k] * lam[k];
+      lam[i] = v / M[i * m + i];
+    }
+    for (let i = m - 1; i >= 0; i--) { lam[i] /= M[i * m + i]; for (let k = 0; k < i; k++) lam[k] -= M[i * m + k] * lam[i]; }
+    px = p0[0].slice(); py = p0[1].slice();
+    for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) { const v = H[i * m + j] * lam[j], b = nrm[pts[j].l]; px[i] -= v * b[0]; py[i] -= v * b[1]; }
+  }
+  centre(lam, 0, 1);
+  for (let j = 0; j < m; j++) {
+    const z = pts[j].z, a = lam[j] * nrm[pts[j].l][0], b = lam[j] * nrm[pts[j].l][1];
+    for (let k = 0; k < G.n; k++) { P[0][k] -= a * z[k]; P[1][k] -= b * z[k]; }
+  }
+  return P;
+}
+// How stretched a point is: its longest way over its shortest, against what a
+// camera aimed straight at it would have seen. 1 is true to shape.
+function stretch(P, x, y) {
+  const f = fOf(), d = [x / f, y / f, 1], l = Math.hypot(...d); d.forEach((v, i) => d[i] = v / l);
+  const c = Math.hypot(d[0], d[2]), r = [d[2] / c, 0, -d[0] / c], u = [-d[0] * d[1] / c, c, -d[1] * d[2] / c];
+  const J = [];
+  for (const a of [r, u]) {
+    const [p, q] = [.03, -.03].map(e => { const v = d.map((t, i) => t + e * a[i]); const k = cell(v[0] / v[2] * f, v[1] / v[2] * f); return [read(P[0], k), read(P[1], k)]; });
+    J.push(p[0] - q[0], p[1] - q[1]);
+  }
+  const s = J.reduce((t, v) => t + v * v, 0), det = Math.abs(J[0] * J[3] - J[1] * J[2]), k = Math.sqrt(Math.max(0, s * s - 4 * det * det));
+  return Math.sqrt((s + k) / Math.max(1e-9, s - k));
+}
+function boxStretch(m, P) {
+  let v = 1;
+  for (const p of [.15, .5, .85]) for (const q of [.15, .5, .85])
+    v = Math.max(v, stretch(P, (m.a[0] + (m.b[0] - m.a[0]) * p - .5) * G.A, (m.a[1] + (m.b[1] - m.a[1]) * q - .5) * G.B));
+  return Math.round((v - 1) * 100);
+}
+
+// ── the crop: the largest frame of the wanted shape with no blank in it ─────
+const cov = document.createElement('canvas'), covx = cov.getContext('2d', { willReadFrequently: true });
+function findRect(P) {
+  const ring = [], { nx, ny, id } = G;
+  for (let i = 0; i < nx; i++) ring.push(id(i, 0));
+  for (let j = 1; j < ny; j++) ring.push(id(nx - 1, j));
+  for (let i = nx - 2; i >= 0; i--) ring.push(id(i, ny - 1));
+  for (let j = ny - 2; j > 0; j--) ring.push(id(0, j));
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (const k of ring) { x0 = Math.min(x0, P[0][k]); x1 = Math.max(x1, P[0][k]); y0 = Math.min(y0, P[1][k]); y1 = Math.max(y1, P[1][k]); }
+  const full = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  if (S.crop === 'none') return full;
+  const k = 480 / Math.max(full.w, full.h), W = Math.ceil(full.w * k), H = Math.ceil(full.h * k);
+  cov.width = W; cov.height = H;
+  covx.beginPath(); for (const i of ring) covx.lineTo((P[0][i] - x0) * k, (P[1][i] - y0) * k); covx.fill();
+  const d = covx.getImageData(0, 0, W, H).data, I = new Int32Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) for (let x = 0, s = 0; x < W; x++) { s += d[(y * W + x) * 4 + 3] < 255; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + s; }
+  // of the places it fits, the one nearest the people from side to side
+  let cx = 0, L = 1e9, R = -1e9;
+  for (const m of marks) if (m.t === 'box' && isReal(m)) for (const q of [m.a, m.b]) {
+    const v = read(P[0], cell((q[0] - .5) * G.A, (q[1] - .5) * G.B)); L = Math.min(L, v); R = Math.max(R, v);
+  }
+  if (R > L) cx = (L + R) / 2;
+  const asp = S.crop === 'same' ? photo.w / photo.h : +S.crop;
+  const place = h => {
+    const w = Math.ceil(h * asp); if (w > W || h > H) return null;
+    let best = null, bd = 1e9;
+    for (let y = 0; y + h <= H; y++) for (let x = 0; x + w <= W; x++) {
+      if (I[(y + h) * (W + 1) + x + w] - I[y * (W + 1) + x + w] - I[(y + h) * (W + 1) + x] + I[y * (W + 1) + x]) continue;
+      const e = Math.hypot(x + w / 2 - (cx - x0) * k, y + h / 2 + y0 * k); if (e < bd) { bd = e; best = [x, y]; }
+    }
+    return best && { x: x0 + best[0] / k, y: y0 + best[1] / k, w: h * asp / k, h: h / k };
+  };
+  let lo = 0, hi = H + 1, out = null;
+  while (hi - lo > 1) { const h = (lo + hi) >> 1, r = place(h); if (r) { lo = h; out = r; } else hi = h; }
+  return out || full;
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────
+// One off-screen GL canvas makes every picture; the two on the page are 2D copies.
+const glc = document.createElement('canvas');
+const gl = glc.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true, alpha: false });
+let prog, U, bufs, tex, maxTex = 4096, wide = false;
+if (gl) {
+  // iPhone photos are Display P3; without this their reds are clipped to sRGB
+  if ('drawingBufferColorSpace' in gl && 'unpackColorSpace' in gl) { try { gl.drawingBufferColorSpace = gl.unpackColorSpace = 'display-p3'; wide = gl.drawingBufferColorSpace === 'display-p3'; } catch { } }
+  maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
+  const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(o)); return o; };
+  prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
+    in vec2 p; in vec2 t; uniform vec4 r; out vec2 uv;
+    void main(){ uv=t; vec2 q=(p-r.xy)/r.zw; gl_Position=vec4(q.x*2.-1.,1.-q.y*2.,0,1); }`));
+  // Barrel: the divisor for negative k holds the corners at the corners, so
+  // neither sign ever reads outside the photo and the crop need not know of it.
+  // Enlarging is Catmull-Rom (a crop is always enlarged a little on saving, and
+  // bilinear shows); shrinking is left to the mipmaps.
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float; in vec2 uv; uniform sampler2D s; uniform float k; uniform vec2 ab; out vec4 o;
+    vec3 cubic(vec2 u){
+      vec2 z=vec2(textureSize(s,0)), x=u*z-.5, i=floor(x), f=x-i;
+      vec2 a=f*(-.5+f*(1.-.5*f)), b=1.+f*f*(-2.5+1.5*f), c=f*(.5+f*(2.-1.5*f)), d=f*f*(-.5+.5*f), m=b+c;
+      vec2 p0=(i-.5)/z, p1=(i+.5+c/m)/z, p2=(i+2.5)/z;
+      #define T(X,Y) textureLod(s,vec2(X,Y),0.).rgb
+      return (T(p0.x,p0.y)*a.x+T(p1.x,p0.y)*m.x+T(p2.x,p0.y)*d.x)*a.y
+            +(T(p0.x,p1.y)*a.x+T(p1.x,p1.y)*m.x+T(p2.x,p1.y)*d.x)*m.y
+            +(T(p0.x,p2.y)*a.x+T(p1.x,p2.y)*m.x+T(p2.x,p2.y)*d.x)*d.y;
+    }
+    void main(){
+      vec2 c=uv-.5, q=c*ab*2./length(ab); float r=dot(q,q);
+      vec2 u=.5+c*(k>=0.?1.-k*r:(1.-k*r)/(1.-k));
+      vec2 z=vec2(textureSize(s,0)); float g=max(length(dFdx(u)*z),length(dFdy(u)*z));
+      vec3 v=texture(s,u).rgb; if(g<1.05) v=cubic(u);
+      o=vec4(clamp(v,0.,1.),1);
+    }`));
+  gl.linkProgram(prog); gl.useProgram(prog);
+  U = Object.fromEntries(['r', 'k', 'ab'].map(n => [n, gl.getUniformLocation(prog, n)]));
+  const mk = () => { const v = gl.createVertexArray(), b = gl.createBuffer(), e = gl.createBuffer(); gl.bindVertexArray(v); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, e);
+    for (const [n, o] of [['p', 0], ['t', 8]]) { const l = gl.getAttribLocation(prog, n); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 16, o); } return { v, b, n: 0 }; };
+  bufs = { flat: mk(), warp: mk() };
+}
+function upload(b, verts, idx) {
+  gl.bindVertexArray(b.v); gl.bindBuffer(gl.ARRAY_BUFFER, b.b); gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+  if (idx) { gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW); b.n = idx.length; }
+}
+const SUB = 4;            // the grid is drawn four times finer, on a cubic, so its cells leave no creases
+function gridIndex(nx, ny) {
+  const I = new Uint32Array((nx - 1) * (ny - 1) * 6); let o = 0;
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) { const a = j * nx + i; I.set([a, a + 1, a + nx, a + 1, a + nx + 1, a + nx], o); o += 6; }
+  return I;
+}
+function uploadWarp(P, first) {
+  const { nx, ny, id } = G, fx = (nx - 1) * SUB + 1, fy = (ny - 1) * SUB + 1, V = new Float32Array(fx * fy * 4);
+  const w = [0, 1, 2, 3].map(s => { const f = s / SUB; return [f * (-.5 + f * (1 - .5 * f)), 1 + f * f * (-2.5 + 1.5 * f), f * (.5 + f * (2 - 1.5 * f)), f * f * (-.5 + .5 * f)]; });
+  for (let o = 0; o < 2; o++) {
+    // past an edge, carry on in a straight line
+    const at = (g, n, i) => i < 0 ? 2 * g(0) - g(1) : i >= n ? 2 * g(n - 1) - g(n - 2) : g(i);
+    const mid = new Float64Array(fx * ny);
+    for (let j = 0; j < ny; j++) { const g = i => P[o][id(i, j)]; for (let x = 0; x < fx; x++) { const i = x / SUB | 0, c = w[x % SUB]; let v = 0; for (let t = 0; t < 4; t++) if (c[t]) v += c[t] * at(g, nx, i + t - 1); mid[j * fx + x] = v; } }
+    for (let x = 0; x < fx; x++) { const g = j => mid[j * fx + x]; for (let y = 0; y < fy; y++) { const j = y / SUB | 0, c = w[y % SUB]; let v = 0; for (let t = 0; t < 4; t++) if (c[t]) v += c[t] * at(g, ny, j + t - 1); V[(y * fx + x) * 4 + o] = v; } }
+  }
+  for (let y = 0; y < fy; y++) for (let x = 0; x < fx; x++) { V[(y * fx + x) * 4 + 2] = x / (fx - 1); V[(y * fx + x) * 4 + 3] = y / (fy - 1); }
+  upload(bufs.warp, V, first && gridIndex(fx, fy));
+}
+const whole = () => ({ x: -photo.A / 2, y: -photo.B / 2, w: photo.A, h: photo.B });
+function render(which, r, w, h) {
+  if (glc.width !== w || glc.height !== h) { glc.width = w; glc.height = h; }
+  gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform4f(U.r, r.x, r.y, r.w, r.h); gl.uniform1f(U.k, S.barrel); gl.uniform2f(U.ab, photo.A, photo.B);
+  gl.bindVertexArray(bufs[which].v); gl.drawElements(gl.TRIANGLES, bufs[which].n, gl.UNSIGNED_INT, 0);
+}
+const cs = wide ? { colorSpace: 'display-p3' } : {};
+const mc = $('mark'), mx = mc.getContext('2d', cs), rc = $('result'), rx = rc.getContext('2d', cs);
+const base = document.createElement('canvas'), bx = base.getContext('2d', cs);
+let baseKey = '';
+function fit(c, holder, asp) {   // size a canvas to its holder; false if the holder is hidden
+  const W = holder.clientWidth, H = holder.clientHeight; if (!W || !H) return false;
+  const w = Math.min(W, H * asp), h = w / asp, d = Math.min(devicePixelRatio || 1, 3), pw = Math.max(1, Math.round(w * d)), ph = Math.max(1, Math.round(h * d));
+  if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
+  c.style.width = w + 'px'; c.style.height = h + 'px'; return true;
+}
+function drawMarks() {
+  if (!photo || !fit(mc, $('holdM'), photo.w / photo.h)) return;
+  const w = mc.width, h = mc.height, d = w / parseFloat(mc.style.width), key = [w, h, S.barrel, photo.id].join();
+  if (key !== baseKey) { render('flat', whole(), w, h); base.width = w; base.height = h; bx.drawImage(glc, 0, 0); baseKey = key; }
+  mx.drawImage(base, 0, 0);
+  mx.font = `600 ${12 * d}px system-ui,sans-serif`; mx.textBaseline = 'top';
+  marks.forEach((m, i) => {
+    const [ax, ay, cx, cy] = [m.a[0] * w, m.a[1] * h, m.b[0] * w, m.b[1] * h], on = i === sel, col = m.t === 'box' ? '#ffd166' : '#5ee6ff';
+    for (const [c, t] of [['rgba(0,0,0,.65)', 4.5], [col, on ? 2.5 : 1.6]]) {
+      mx.strokeStyle = c; mx.lineWidth = t * d; mx.beginPath();
+      if (m.t === 'box') mx.rect(Math.min(ax, cx), Math.min(ay, cy), Math.abs(ax - cx), Math.abs(ay - cy)); else { mx.moveTo(ax, ay); mx.lineTo(cx, cy); }
+      mx.stroke();
+    }
+    for (const [x, y] of corners(m)) { mx.beginPath(); mx.arc(x * w, y * h, (on ? 6 : 3.5) * d, 0, 7); mx.fillStyle = on ? '#fff' : col; mx.fill(); mx.lineWidth = 1.5 * d; mx.strokeStyle = '#000'; mx.stroke(); }
+    if (m.t === 'box' && m.s) {
+      const t = `Stretch ${m.s[0]}% → ${m.s[1]}%`, tw = mx.measureText(t).width + 10 * d, x = Math.min(Math.max(0, Math.min(ax, cx)), w - tw), y = Math.min(Math.max(0, Math.min(ay, cy) - 20 * d), h - 20 * d);
+      mx.fillStyle = 'rgba(0,0,0,.75)'; mx.fillRect(x, y, tw, 18 * d); mx.fillStyle = col; mx.fillText(t, x + 5 * d, y + 3 * d);
+    }
+  });
+  if (drag && drag.lens) {   // a finger covers the very thing it is lining up
+    const [px, py] = drag.lens, R = 58 * d, z = 3.5, vw = 2 * R / w / z * photo.A;
+    render('flat', { x: (px - .5) * photo.A - vw / 2, y: (py - .5) * photo.B - vw / 2, w: vw, h: vw }, Math.round(2 * R), Math.round(2 * R));
+    const X = px < .5 ? w - R - 8 * d : R + 8 * d, Y = R + 8 * d;
+    mx.save(); mx.beginPath(); mx.arc(X, Y, R, 0, 7); mx.clip(); mx.drawImage(glc, X - R, Y - R, 2 * R, 2 * R);
+    mx.strokeStyle = '#5ee6ff'; mx.lineWidth = d; mx.beginPath(); mx.moveTo(X - R, Y); mx.lineTo(X + R, Y); mx.moveTo(X, Y - R); mx.lineTo(X, Y + R); mx.stroke(); mx.restore();
+    mx.beginPath(); mx.arc(X, Y, R, 0, 7); mx.lineWidth = 2 * d; mx.strokeStyle = '#fff'; mx.stroke();
+  }
+}
+function drawResult() {
+  if (!sol) return;
+  const r = comparing ? whole() : rect;
+  if (!fit(rc, $('holdR'), r.w / r.h)) return;
+  render(comparing ? 'flat' : 'warp', r, rc.width, rc.height); rx.drawImage(glc, 0, 0);
+  if (S.grid) {
+    const st = Math.min(rc.width, rc.height) / 10; rx.lineWidth = 1;
+    for (const [c, o] of [['rgba(0,0,0,.5)', 1], ['rgba(255,255,255,.65)', 0]]) {
+      rx.strokeStyle = c; rx.beginPath();
+      for (let x = st; x < rc.width - 1; x += st) { rx.moveTo(Math.round(x) + .5 + o, 0); rx.lineTo(Math.round(x) + .5 + o, rc.height); }
+      for (let y = st; y < rc.height - 1; y += st) { rx.moveTo(0, Math.round(y) + .5 + o); rx.lineTo(rc.width, Math.round(y) + .5 + o); }
+      rx.stroke();
+    }
+  }
+}
+let queued = false;
+function queue() { if (!photo || queued) return; queued = true; requestAnimationFrame(() => { queued = false; update(); }); }
+function update() {
+  if (!photo) return;
+  sol = solve(); rect = findRect(sol); uploadWarp(sol, !G.up); G.up = true;
+  for (const m of marks) if (m.t === 'box') m.s = isReal(m) ? [boxStretch(m, [G.x, G.y]), boxStretch(m, sol)] : null;
+  drawMarks(); drawResult(); tell();
+}
+function tell() {
+  const b = marks.some(m => m.t === 'box'), l = marks.some(m => m.t === 'line');
+  $('hint').textContent = !b ? 'Drag a box over each group of people, heads and feet included.'
+    : !l ? 'Now choose “Keep a line straight” and draw along anything that should stay straight: a curtain rod, a ceiling edge, a door frame.'
+    : 'Drag the dots to adjust a mark. Tap a mark to select it, then drag to move it or press Delete.';
+  $('del').disabled = sel < 0; $('undo').disabled = !undo.length;
+  $('s-people').disabled = !b; $('s-hold').disabled = !l;
+  if (S.crop !== 'none') { const c = Math.round((1 - Math.sqrt(rect.w * rect.h / photo.A / photo.B)) * 100); $('status').textContent = (photo.note ? photo.note + ' ' : '') + (c > 0 ? `The crop takes ${c}% off the width and height.` : ''); }
+  else $('status').textContent = photo.note || '';
+}
+
+// ── marking up ──────────────────────────────────────────────────────────────
+const corners = m => m.t === 'line' ? [m.a, m.b] : [m.a, [m.b[0], m.a[1]], m.b, [m.a[0], m.b[1]]];
+let drag = null;
+const snap = () => JSON.stringify(marks.map(({ t, a, b }) => ({ t, a, b })));
+const keep = s => { undo.push(s); if (undo.length > 60) undo.shift(); };
+const clamp = v => Math.min(1, Math.max(0, v));
+function where(e) { const r = mc.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, r]; }
+function onBody(m, x, y, r, d) {
+  if (m.t === 'box') return x > Math.min(m.a[0], m.b[0]) && x < Math.max(m.a[0], m.b[0]) && y > Math.min(m.a[1], m.b[1]) && y < Math.max(m.a[1], m.b[1]);
+  const X = (x - m.a[0]) * r.width, Y = (y - m.a[1]) * r.height, U = (m.b[0] - m.a[0]) * r.width, V = (m.b[1] - m.a[1]) * r.height, t = clamp((X * U + Y * V) / (U * U + V * V || 1));
+  return Math.hypot(X - t * U, Y - t * V) < d;
+}
+mc.onpointerdown = e => {
+  if (drag || e.button) return;
+  const [x, y, r] = where(e), d = e.pointerType === 'mouse' ? 9 : 20;
+  let best = d, hit = null;
+  marks.forEach((m, i) => corners(m).forEach((c, k) => { const q = Math.hypot((c[0] - x) * r.width, (c[1] - y) * r.height) - (i === sel ? 4 : 0); if (q < best) { best = q; hit = [i, k]; } }));
+  drag = { id: e.pointerId, x, y, before: snap(), moved: false };
+  if (hit) {
+    const m = marks[sel = hit[0]], c = corners(m)[hit[1]];
+    Object.assign(drag, { kind: 'corner', m, k: hit[1], off: [c[0] - x, c[1] - y] });
+  } else if (sel >= 0 && onBody(marks[sel], x, y, r, d)) Object.assign(drag, { kind: 'move', m: marks[sel], a: [...marks[sel].a], b: [...marks[sel].b] });
+  else drag.kind = 'new';
+  mc.setPointerCapture(e.pointerId); e.preventDefault(); drawMarks(); $('del').disabled = sel < 0;
+};
+mc.onpointermove = e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const [x, y, r] = where(e);
+  if (!drag.moved) {
+    if (Math.hypot((x - drag.x) * r.width, (y - drag.y) * r.height) < 5) return;
+    drag.moved = true;
+    if (drag.kind === 'new') { const p = [clamp(drag.x), clamp(drag.y)]; const m = { t: tool, a: p, b: [...p] }; marks.push(m); sel = marks.length - 1; Object.assign(drag, { kind: 'corner', m, k: tool === 'line' ? 1 : 2, off: [0, 0] }); }
+  }
+  const m = drag.m;
+  if (drag.kind === 'corner') {
+    const p = [clamp(x + drag.off[0]), clamp(y + drag.off[1])];
+    if (m.t === 'line') { m[drag.k ? 'b' : 'a'] = p; drag.lens = p; }
+    else { m[drag.k === 0 || drag.k === 3 ? 'a' : 'b'][0] = p[0]; m[drag.k < 2 ? 'a' : 'b'][1] = p[1]; }
+  } else {
+    const lim = (v, i) => Math.min(1 - Math.max(drag.a[i], drag.b[i]), Math.max(-Math.min(drag.a[i], drag.b[i]), v)), dx = lim(x - drag.x, 0), dy = lim(y - drag.y, 1);
+    m.a = [drag.a[0] + dx, drag.a[1] + dy]; m.b = [drag.b[0] + dx, drag.b[1] + dy];
+  }
+  queue();
+};
+function drop(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const d = drag; drag = null;
+  if (!d.moved) {
+    if (d.kind !== 'corner') {   // a tap: pick what is under it, going round if several are
+      const [x, y, r] = where(e), under = marks.map((m, i) => onBody(m, x, y, r, 14) ? i : -1).filter(i => i >= 0);
+      sel = under.length ? under[(under.indexOf(sel) + 1) % under.length] : -1;
+    }
+  } else {
+    if (!isReal(d.m)) { marks.splice(marks.indexOf(d.m), 1); sel = -1; }
+    if (snap() !== d.before) keep(d.before);
+  }
+  queue();
+}
+mc.onpointerup = mc.onpointercancel = drop;
+function removeSel() { if (sel < 0) return; keep(snap()); marks.splice(sel, 1); sel = -1; queue(); }
+function goBack() { if (undo.length) { marks = JSON.parse(undo.pop()); sel = -1; queue(); } }
+$('del').onclick = removeSel; $('undo').onclick = goBack;
+addEventListener('keydown', e => {
+  if (!photo || drag || e.target.matches('select')) return;
+  if ((e.key === 'Delete' || e.key === 'Backspace') && sel >= 0) { removeSel(); e.preventDefault(); }
+  if (e.key.toLowerCase() === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey) { goBack(); e.preventDefault(); }
+});
+const press = (q, k, v) => document.querySelectorAll(q).forEach(b => b.setAttribute('aria-pressed', b.dataset[k] === v));
+document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => { tool = b.dataset.tool; sel = -1; press('[data-tool]', 'tool', tool); queue(); });
+function view(v) { $('stage').dataset.view = v; press('#views button', 'view', v); if (photo) { drawMarks(); drawResult(); } }
+document.querySelectorAll('#views button').forEach(b => b.onclick = () => view(b.dataset.view));
+function showResult() { if (photo && $('stage').dataset.view !== 'result') view('result'); }   // a moved slider should be seen to do something
+
+const cmp = on => { if (comparing !== on) { comparing = on; if (on) showResult(); drawResult(); } };
+$('cmp').onpointerdown = e => { $('cmp').setPointerCapture(e.pointerId); cmp(true); };
+$('cmp').onpointerup = $('cmp').onpointercancel = $('cmp').onblur = () => cmp(false);
+$('cmp').oncontextmenu = e => e.preventDefault();
+$('cmp').onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') cmp(true); }; $('cmp').onkeyup = () => cmp(false);
+$('reset').onclick = () => { Object.assign(S, DEF); if (photo && photo.mmRead) S.mm = photo.mmRead; syncSliders(); queue(); };
+new ResizeObserver(() => { if (photo) { drawMarks(); drawResult(); } }).observe(document.querySelector('.panes'));
+
+// ── files ───────────────────────────────────────────────────────────────────
+// The JPEG's own EXIF block: read for the lens, and put back on saving. Two things
+// in it would then be wrong and are changed: the orientation (the pixels are
+// already turned) and the thumbnail (still the stretched picture).
+function readExif(buf) {
+  const d = new DataView(buf); if (d.byteLength < 4 || d.getUint16(0) !== 0xFFD8) return null;
+  for (let p = 2; p + 4 < d.byteLength;) {
+    const mk = d.getUint16(p), len = d.getUint16(p + 2); if (mk < 0xFFE0 || mk === 0xFFDA) return null;
+    if (mk === 0xFFE1 && len > 16 && d.getUint32(p + 4) === 0x45786966) {
+      const seg = new Uint8Array(buf.slice(p, p + 2 + len)), v = new DataView(seg.buffer), T = 10, le = v.getUint16(T) === 0x4949;
+      const u16 = o => v.getUint16(o, le), u32 = o => v.getUint32(o, le); let mm = 0;
+      const walk = (o, f) => { const n = u16(o); for (let i = 0; i < n; i++) f(u16(o + 2 + i * 12), o + 2 + i * 12 + 8); return o + 2 + n * 12; };
+      try {
+        const next = walk(T + u32(T + 4), (tag, o) => {
+          if (tag === 0x0112) v.setUint16(o, 1, le);
+          if (tag === 0x8769) walk(T + u32(o), (t, q) => { if (t === 0xA405) mm = u16(q); });
+        });
+        v.setUint32(next, 0, le);
+      } catch { return null; }
+      return { seg, mm };
+    }
+    p += 2 + len;
+  }
+  return null;
+}
+let ids = 0;
+async function load(file) {
+  if (!file) return;
+  $('msg').hidden = true;
+  const fail = t => { $('msg').textContent = t; $('msg').hidden = false; };
+  if (!gl) return fail('This page needs WebGL 2, which this browser doesn’t offer or has turned off.');
+  let bmp;
+  try { bmp = await createImageBitmap(file); }
+  catch { return fail(`Couldn’t open ${file.name || 'that file'} as a picture. If it’s a HEIC, try Safari, or export it as a JPEG first.`); }
+  const ex = readExif(await file.arrayBuffer());
+  const k = Math.min(1, maxTex / Math.max(bmp.width, bmp.height), Math.sqrt(25e6 / bmp.width / bmp.height));
+  let note = '';
+  if (k < 1) { note = `The photo is ${bmp.width} × ${bmp.height}; it’s worked on at ${Math.round(bmp.width * k)} × ${Math.round(bmp.height * k)}.`; bmp = await createImageBitmap(bmp, { resizeWidth: Math.round(bmp.width * k), resizeHeight: Math.round(bmp.height * k), resizeQuality: 'high' }); }
+  const w = bmp.width, h = bmp.height, s = Math.min(w, h);
+  if (tex) gl.deleteTexture(tex);
+  tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp); bmp.close();
+  gl.generateMipmap(gl.TEXTURE_2D);
+  for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b);
+  const mm = ex && ex.mm >= 8 && ex.mm <= 50 ? ex.mm : 0;
+  if (mm) note = `Lens read from the photo: ${mm} mm. ` + note;
+  else if (ex && ex.mm > 50) note = `The photo says ${ex.mm} mm, which is too long a lens to stretch anyone. ` + note;
+  else note = `The photo doesn’t say which lens took it, so this assumes ${DEF.mm} mm. ` + note;
+  photo = { id: ++ids, w, h, A: w / s, B: h / s, name: (file.name || 'photo').replace(/\.[^.]*$/, ''), exif: ex && ex.seg, mmRead: mm, note: note.trim() };
+  S.mm = mm || DEF.mm; S.barrel = 0; syncSliders();
+  marks = []; undo = []; sel = -1; G = makeGrid(photo.A, photo.B);
+  const { A, B } = photo;
+  upload(bufs.flat, new Float32Array([-A / 2, -B / 2, 0, 0, A / 2, -B / 2, 1, 0, -A / 2, B / 2, 0, 1, A / 2, B / 2, 1, 1]), new Uint32Array([0, 1, 2, 1, 3, 2]));
+  $('drop').hidden = true; $('app').hidden = false; $('wrap').classList.add('loaded'); view('mark'); update();
+}
+$('file').onchange = e => { load(e.target.files[0]); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('over'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('over'); });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('over'); load(e.dataTransfer.files[0]); });
+addEventListener('paste', e => { const f = [...e.clipboardData.files].find(f => f.type.startsWith('image/')); if (f) load(f); });
+
+$('save').onclick = async () => {
+  const btn = $('save'); btn.disabled = true;
+  try {
+    // the photo's own long side; iOS gives up on a canvas past 16.7 million pixels
+    let k = Math.max(photo.w, photo.h) / Math.max(rect.w, rect.h);
+    k = Math.min(k, Math.sqrt(16.7e6 / rect.w / rect.h));
+    render('warp', rect, Math.round(rect.w * k), Math.round(rect.h * k));
+    let blob = await new Promise(r => glc.toBlob(r, 'image/jpeg', .95));
+    if (!blob) throw Error('the browser could not make a picture that large');
+    if (S.exif && photo.exif) blob = new Blob([blob.slice(0, 2), photo.exif, blob.slice(2)], { type: 'image/jpeg' });
+    const name = photo.name + '-unstretched.jpg', f = new File([blob], name, { type: 'image/jpeg' });
+    // on a phone the share sheet is the only way into Photos
+    if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [f] })) {
+      try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
+  } catch (e) { $('msg').textContent = 'Couldn’t save: ' + e.message; $('msg').hidden = false; }
+  finally { btn.disabled = false; }
+};
+</script>
+</body></html>

@@ -78,13 +78,14 @@ file you are editing; do not "modernise" across the boundary.
 
 `pixelator.html`, `scanimation.html`, `gif2sheet.html`, `unpremultiply.html`,
 `vidscale.html`, `ez-pw.html`, `check.html`, `frame.html`, `vrvid.html`,
-`anachronism.html`, `infj4.html`.
+`anachronism.html`, `infj4.html`, `unstretch.html`.
 
 One HTML file each: markup, styles and script inline. Several pull React,
 Babel-standalone, Tailwind, or photo-sphere-viewer from a CDN at runtime
 (`cdn.tailwindcss.com`, `unpkg.com`, `cdnjs.cloudflare.com`, `jsdelivr`) —
 that CDN dependency *is* the build system here. `anachronism.html`,
-`unpremultiply.html`, `check.html`, `frame.html` and `vidscale.html` are fully
+`unpremultiply.html`, `check.html`, `frame.html`, `vidscale.html` and
+`unstretch.html` are fully
 self-contained with no external scripts.
 
 These open correctly by double-clicking the file. Keep it that way.
