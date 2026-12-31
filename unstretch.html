@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unstretch</title>
+<meta name="claude:search" content="A photo tool that removes wide-angle lens distortion: it fixes people stretched at the edges of ultra-wide phone photos while keeping marked straight lines straight. Choose a photo and it finds the people and the straight lines and corrects it at once; then move the people box, draw or delete lines, adjust the sliders and save a JPEG. Dark page with the original and corrected photo side by side. Also: lens correction, perspective fix, Panini projection.">
 <!--
   Unstretch: takes the wide-angle stretch out of people at the edges of a photo,
   and keeps the straight things in the room straight while it does.
@@ -51,6 +52,9 @@
 
   Everything runs here; the photo is not uploaded anywhere. No dependencies (the face
   detector's weights are the long line above the script), and it opens from file://.
+
+  The same file is also a claude.ai artifact, which is what the claude.* calls near
+  the end are for; anywhere else they are skipped.
 -->
 <style>
 *{box-sizing:border-box}
@@ -82,6 +86,10 @@ button.main{background:#e5e5e5;color:#0a0a0a;border-color:#e5e5e5;font-weight:60
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #7eb8f7;outline-offset:2px}
 #views{display:none}
 .hint{color:#aaa;margin:.55rem 0 0;min-height:1.4em}
+#done{margin:.6rem 0;padding:.8rem;border:1px solid #3a3a3a;border-radius:.5rem}
+#done p{margin:0 0 .6rem}
+#done img{display:block;max-width:100%;max-height:70vh;margin:0 0 .6rem;-webkit-touch-callout:default}
+#saved button{margin-left:.4rem}
 .msg{color:#f8a3a3;margin:.6rem 0;white-space:pre-wrap}
 .sets{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:1rem 1.6rem;margin-top:1rem;border-top:1px solid #242424;padding-top:1rem}
 .set label{display:flex;justify-content:space-between;gap:.6rem;font-weight:600}
@@ -139,6 +147,12 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
       <button id="reset">Reset settings</button>
       <label class="btn" for="file">Another photo</label>
     </div>
+    <p class="hint" id="saved" role="status" hidden></p>
+    <section id="done" hidden>
+      <p>Right-click the picture, or touch and hold it, and choose Save.</p>
+      <img id="out" alt="The corrected photo, full size">
+      <button id="shut">Close</button>
+    </section>
     <p class="hint" id="status" role="status"></p>
     <div class="sets" id="sets"></div>
   </main>
@@ -572,7 +586,7 @@ function tell() {
 // Gioi's LSD), and strips in line with each other are joined, since a curtain rod
 // is seen only between the curtain's tabs. A wrong line costs little, because
 // holding straight what was straight already is nearly free; a missed one shows.
-function findLines() {
+function findLines(faces) {
   const Q = 520, w = Math.round(photo.A * Q), h = Math.round(photo.B * Q), n = w * h;
   render('flat', whole(), w, h);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -624,8 +638,83 @@ function findLines() {
   const kept = [];
   for (const s of out) {          // the two edges of one rod are one line
     const m = pt(s, (s.l + s.r) / 2);
-    if (kept.some(k => { const v = (m[0] - k.F[0]) * k.F[2] + (m[1] - k.F[1]) * k.F[3]; return Math.abs(k.F[2] * s.F[3] - k.F[3] * s.F[2]) < .07 && v > k.l && v < k.r && Math.abs((m[0] - k.F[0]) * k.F[3] - (m[1] - k.F[1]) * k.F[2]) < .025 * Q; })) continue;
+    if (kept.some(k => { const v = (m[0] - k.F[0]) * k.F[2] + (m[1] - k.F[1]) * k.F[3]; return Math.abs(k.F[2] * s.F[3] - k.F[3] * s.F[2]) < .07 && v > k.l && v < k.r && Math.abs((m[0] - k.F[0]) * k.F[3] - (m[1] - k.F[1]) * k.F[2]) < .012 * Q; })) continue;
     kept.push(s); if (kept.length === 14) break;
+  }
+  // A ceiling edge fades towards the dark end, or goes behind a lamp, and the strip
+  // stops there though the edge does not. The part left over then bends. So each
+  // line is followed on past its ends: averaged along a dozen pixels, an edge far
+  // too faint to seed a strip still stands out from noise, which averages away.
+  // It may step over a gap, but only onto an edge that then keeps going, with its
+  // light side still on the same side. Two things stop it. One is a person: left to
+  // itself it found its way through a crowd from one sleeve to the next. The other
+  // is another line, since where two edges of a room meet, both of them end.
+  const someone = (x, y, wide = 1.4) => faces.some(f => Math.abs(x / w - f.x - f.w / 2) < wide * f.w && y / h > f.y - .4 * f.h && y / h < f.y + 6 * f.h);
+  const STEP = 12, seen = (F, v) => {
+    let best = null;
+    for (let o = -2.5; o <= 2.5; o += .5) {
+      let sum = 0, all = 0, cnt = 0;
+      for (let k = 0; k < STEP; k++) {
+        const x = Math.round(F[0] + F[2] * (v + k) - F[3] * o), y = Math.round(F[1] + F[3] * (v + k) + F[2] * o);
+        if (x < 1 || y < 1 || x > w - 2 || y > h - 2) continue;
+        const i = y * w + x; sum += mag[i] * (Math.sin(ang[i]) * F[2] - Math.cos(ang[i]) * F[3]); all += mag[i]; cnt++;
+      }
+      if (cnt < STEP * .7) continue;
+      const m = Math.abs(sum) / cnt; if (m > .8 && Math.abs(sum) > .75 * all && (!best || m > best.m)) best = { m, o, up: sum > 0 };
+    }
+    return best;
+  };
+  for (const s of kept) {
+    s.was = [pt(s, s.l), pt(s, s.r)];
+    let up = 0, cnt = 0; for (let v = s.l; v + STEP <= s.r; v += STEP) { const e = seen(s.F, v); if (e) { cnt++; up += e.up; } }
+    s.side = up > .7 * cnt ? 1 : up < .3 * cnt ? 0 : -1;          // -1: a rod, dark between two light sides, which ends where it ends
+  }
+  for (const s of kept) for (const dir of [1, -1]) {
+    const pts = []; for (let v = s.l; v <= s.r; v += 2) pts.push([...pt(s, v), 1]);
+    for (let v = dir > 0 ? s.r + 1 : s.l - STEP, gap = 0; s.side >= 0 && gap <= .09 * Q; v += dir * STEP) {
+      const c = pt(s, v + STEP / 2); if (c[0] < 0 || c[1] < 0 || c[0] >= w || c[1] >= h || someone(...c)) break;
+      const ok = v => { const e = seen(s.F, v); return e && (s.side < 0 || e.up == s.side) && e; }, e = ok(v);
+      if (!e || gap && !ok(v + dir * STEP)) { gap += STEP; continue; }
+      gap = 0;
+      for (let k = 0; k < STEP; k += 2) { const q = pt(s, v + k); pts.push([q[0] - s.F[3] * e.o, q[1] + s.F[2] * e.o, 1]); }
+      const F = fitLine(pts); if (F[2] * s.F[2] + F[3] * s.F[3] < 0) { F[2] *= -1; F[3] *= -1; }
+      if (F[4] > 1.2) break;
+      v = (c[0] - F[0]) * F[2] + (c[1] - F[1]) * F[3] - STEP / 2; s.F = F; [s.l, s.r] = ends(pts, F);
+    }
+    // the last few pixels before the frame's edge have no gradient to follow
+    for (let k = 0; k < STEP; k++) { const q = pt(s, (dir > 0 ? s.r : s.l) + dir); if (q[0] < 0 || q[1] < 0 || q[0] > w - 1 || q[1] > h - 1) break; const z = pt(s, (dir > 0 ? s.r : s.l) + dir * STEP); if (z[0] >= 0 && z[1] >= 0 && z[0] < w && z[1] < h) break; if (dir > 0) s.r++; else s.l--; }
+  }
+  // cut each line back to the first other line it crosses beyond what was first found
+  const cut = kept.map((s, i) => {
+    const at = p => (p[0] - s.F[0]) * s.F[2] + (p[1] - s.F[1]) * s.F[3], [l0, r0] = s.was.map(at).sort((a, b) => a - b); let { l, r } = s;
+    kept.forEach((q, j) => {
+      const c = s.F[2] * q.F[3] - s.F[3] * q.F[2]; if (i === j || Math.abs(c) < .1) return;
+      const v = ((q.F[0] - s.F[0]) * q.F[3] - (q.F[1] - s.F[1]) * q.F[2]) / c, p = pt(s, v), u = (p[0] - q.F[0]) * q.F[2] + (p[1] - q.F[1]) * q.F[3];
+      if (u < q.l - 6 || u > q.r + 6) return;
+      if (v > r0 && v < r) r = v; if (v < l0 && v > l) l = v;
+    });
+    return [l, r];
+  });
+  kept.forEach((s, i) => { [s.l, s.r] = cut[i]; });
+  // In the corner of a dim room the ceiling edges are too soft to follow at all, but
+  // they still point at each other. Two long ones, neither upright, that would meet
+  // inside the frame are both run on to where they meet. If that is no real corner,
+  // nothing is lost: any straight line across the photo is safe to hold straight.
+  const joins = [];
+  kept.forEach((s, i) => kept.forEach((q, j) => {
+    const c = s.F[2] * q.F[3] - s.F[3] * q.F[2];
+    if (j <= i || Math.abs(c) < .25 || Math.abs(s.F[2]) < .5 || Math.abs(q.F[2]) < .5 || Math.min(s.r - s.l, q.r - q.l) < .18 * Q) return;
+    const a = ((q.F[0] - s.F[0]) * q.F[3] - (q.F[1] - s.F[1]) * q.F[2]) / c, p = pt(s, a), b = (p[0] - q.F[0]) * q.F[2] + (p[1] - q.F[1]) * q.F[3];
+    const past = (t, v) => Math.max(t.l - v, v - t.r), da = past(s, a), db = past(q, b);
+    if (da < 0 || db < 0 || Math.max(da, db) > .35 * Q || p[0] < 0 || p[1] < 0 || p[0] > w || p[1] > h) return;
+    for (const [t, v] of [[s, a], [q, b]]) for (let k = 0; k <= 1; k += .05) { const e = v > t.r ? t.r : t.l; if (someone(...pt(t, e + (v - e) * k), .8)) return; }
+    joins.push({ s, q, a, b, d: da + db });
+  }));
+  joins.sort((x, y) => x.d - y.d);
+  const done = new Set();
+  for (const { s, q, a, b } of joins) {
+    const A = kept.indexOf(s) + (a > s.r ? 'r' : 'l'), B = kept.indexOf(q) + (b > q.r ? 'r' : 'l'); if (done.has(A) || done.has(B)) continue;
+    done.add(A).add(B); s.l = Math.min(s.l, a); s.r = Math.max(s.r, a); q.l = Math.min(q.l, b); q.r = Math.max(q.r, b);
   }
   return kept.map(s => { const [a, b] = [pt(s, s.l), pt(s, s.r)].map(p => [clamp((p[0] + .5) / w), clamp((p[1] + .5) / h)]); return { t: 'line', a, b }; });
 }
@@ -727,8 +816,8 @@ function findFaces() {        // → [{x, y, w, h}] as fractions of the photo
 // below a box anyway, and boxes that reached the feet cost the crop so much that
 // it grazed the person at the side. People who overlap share a box, or the seam
 // between two boxes would run through somebody.
-function peopleBoxes() {
-  const B = findFaces().map(f => [f.x - 1.5 * f.w, f.y - .5 * f.h, f.x + 2.5 * f.w, f.y + 5 * f.h].map(clamp));
+function peopleBoxes(faces) {
+  const B = faces.map(f => [f.x - 1.5 * f.w, f.y - .5 * f.h, f.x + 2.5 * f.w, f.y + 5 * f.h].map(clamp));
   const area = (a, b, c, d) => Math.max(0, c - a) * Math.max(0, d - b);
   for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
     const a = B[i], b = B[j], both = area(Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3]));
@@ -743,9 +832,9 @@ function peopleBoxes() {
 // stands: most of the width, clear of the ceiling and of the near floor.
 let guessed = false;
 function openingMarks() {
-  let B = peopleBoxes(); guessed = !B.length;
+  const faces = findFaces(); let B = peopleBoxes(faces); guessed = !B.length;
   if (guessed) B = [photo.h >= photo.w ? [.1, .24, .94, .7] : [.06, .14, .94, .86]];
-  return [...B.map(b => ({ t: 'box', a: [b[0], b[1]], b: [b[2], b[3]] })), ...findLines()];
+  return [...B.map(b => ({ t: 'box', a: [b[0], b[1]], b: [b[2], b[3]] })), ...findLines(faces)];
 }
 
 // ── marking up ──────────────────────────────────────────────────────────────
@@ -856,7 +945,7 @@ function readExif(buf) {
   }
   return null;
 }
-let ids = 0;
+let ids = 0, back = null;
 async function load(file) {
   if (!file) return;
   $('msg').hidden = true;
@@ -884,7 +973,12 @@ async function load(file) {
   undo = []; sel = -1; G = makeGrid(photo.A, photo.B);
   const { A, B } = photo;
   upload(bufs.flat, new Float32Array([-A / 2, -B / 2, 0, 0, A / 2, -B / 2, 1, 0, -A / 2, B / 2, 0, 1, A / 2, B / 2, 1, 1]), new Uint32Array([0, 1, 2, 1, 3, 2]));
-  $('drop').hidden = true; $('app').hidden = false; $('wrap').classList.add('loaded'); marks = openingMarks(); view('result'); update();
+  $('drop').hidden = true; $('app').hidden = false; $('wrap').classList.add('loaded'); marks = openingMarks();
+  if (back && back.file === [photo.name, w, h].join()) {
+    marks = back.marks; Object.assign(S, back.S); syncSliders();
+    $('crop').value = S.crop; for (const c of ['upright', 'grid', 'exif']) $(c).checked = S[c];
+  }
+  back = null; report(''); $('done').hidden = true; view('result'); update();
 }
 $('file').onchange = e => { load(e.target.files[0]); e.target.value = ''; };
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('over'); });
@@ -892,24 +986,61 @@ addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classLi
 addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('over'); load(e.dataTransfer.files[0]); });
 addEventListener('paste', e => { const f = [...e.clipboardData.files].find(f => f.type.startsWith('image/')); if (f) load(f); });
 
+// Three ways out, because no one of them works everywhere. On claude.ai the page is
+// in a frame that blocks downloads and the share sheet without a word, and offers a
+// save of its own; on a phone the share sheet is the only way into Photos; elsewhere
+// it is an ordinary download. Since a blocked download cannot be told from a good
+// one, the finished picture itself is always one press away, to be saved by hand,
+// and in a frame with nothing better it is simply shown.
+const claudeSave = window.claude && claude.use ? Promise.resolve(claude.use('downloads')).catch(() => null) : null;
+const framed = (() => { try { return window.top !== window; } catch { return true; } })();
+let outUrl = '';
+function report(text, byHand) {
+  const p = $('saved'); p.textContent = text; p.hidden = !text;
+  if (byHand) { const b = document.createElement('button'); b.textContent = 'Didn’t arrive?'; b.onclick = showPicture; p.append(b); }
+}
+function showPicture() { $('out').src = outUrl; $('done').hidden = false; $('done').scrollIntoView({ block: 'nearest' }); }
+$('shut').onclick = () => { $('done').hidden = true; };
 $('save').onclick = async () => {
-  const btn = $('save'); btn.disabled = true;
+  const btn = $('save'); btn.disabled = true; $('done').hidden = true; report('Making the picture…');
   try {
     // the photo's own long side; iOS gives up on a canvas past 16.7 million pixels
     let k = Math.max(photo.w, photo.h) / Math.max(rect.w, rect.h);
     k = Math.min(k, Math.sqrt(16.7e6 / rect.w / rect.h));
     render('warp', rect, Math.round(rect.w * k), Math.round(rect.h * k));
     let blob = await new Promise(r => glc.toBlob(r, 'image/jpeg', .95));
-    if (!blob) throw Error('the browser could not make a picture that large');
+    if (!blob) throw Error('the browser could not make a picture that large.');
     if (S.exif && photo.exif) blob = new Blob([blob.slice(0, 2), photo.exif, blob.slice(2)], { type: 'image/jpeg' });
     const name = photo.name + '-unstretched.jpg', f = new File([blob], name, { type: 'image/jpeg' });
-    // on a phone the share sheet is the only way into Photos
-    if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [f] })) {
-      try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    URL.revokeObjectURL(outUrl); outUrl = URL.createObjectURL(blob);
+    if (claudeSave) {
+      const dl = await Promise.race([claudeSave, new Promise(r => setTimeout(r, 3000, null))]);
+      if (dl) {
+        report('Waiting for Claude to save it. It may ask you first.', true);
+        try { await dl.save({ filename: name, data: f }); report(`Saved as ${name}.`, true); return; }
+        catch (e) { if (e && e.code === 'declined') { report('Not saved.', true); return; } }
+      }
+      report('This view can’t save files, so here is the picture.'); showPicture(); return;
     }
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
-  } catch (e) { $('msg').textContent = 'Couldn’t save: ' + e.message; $('msg').hidden = false; }
+    if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({ files: [f] })) {
+      try { await navigator.share({ files: [f] }); report(''); return; } catch (e) { if (e.name === 'AbortError') { report('Not saved.', true); return; } }
+    }
+    const a = document.createElement('a'); a.href = outUrl; a.download = name; a.click();
+    if (framed) { report('If this view blocked the download, here is the picture.'); showPicture(); }
+    else report(`Downloaded as ${name}.`, true);
+  } catch (e) { report('Couldn’t save: ' + (e.message || 'something went wrong.')); }
   finally { btn.disabled = false; }
 };
+
+// On claude.ai a new version of the page reloads it. That loses the photo (the page
+// never keeps it) but not the work on it: the marks and settings are handed over,
+// and go back on when the same photo is chosen again.
+const hot = window.claude && claude.hot;
+if (hot && hot.snapshot) hot.snapshot(() => photo ? { S: { ...S }, marks: JSON.parse(snap()), file: [photo.name, photo.w, photo.h].join() } : back || {});
+const restore = d => {
+  if (!d || !d.S || photo) return;
+  back = d; $('msg').textContent = 'The page was reloaded. Choose the same photo again to carry on where you were.'; $('msg').hidden = false;
+};
+if (hot && hot.ready) hot.ready(restore); else if (hot) restore(hot.data);
 </script>
 </body></html>
