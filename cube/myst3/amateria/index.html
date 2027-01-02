@@ -61,7 +61,7 @@
   <button id="lookbtn" title="Guided: auto-walk turns the view to each next walk, and a movie turns it to where it plays and follows a ride. Free: the view stays where you drag it, a movie playing where it lies in the room">Camera: free</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
   <button id="seabtn" style="display:none" title="The bridge walk with its waves taken out and the game's ripple drawn on the water, or as it was rendered (a trial, with ?sea in the address)">Sea</button>
-  <button id="cmpbtn" style="display:none"title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
+  <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
   <h4>Sound</h4>
   <button id="ausndbtn" title="The game's own sounds: each place's ambience, and the age's music">Sound: on</button>
   <button id="musbtn" title="The age's music (with Sound on), off or one of its four stages: in the game it moves on as the age's puzzles are solved (1 the theme, 2 metal and squeals, 3 seagulls and a bell tree, 4 the last)">Music: stage 1</button>
@@ -586,7 +586,7 @@ function seaTex(vid) {                                    // a still-sea walk's 
   return SEAT.get(id).tex ? SEAT.get(id) : null;
 }
 const CLOSEUPS = {};
-let wc ='VideoDecoder' in window && typeof MP4Box !== 'undefined';
+let wc = 'VideoDecoder' in window && typeof MP4Box !== 'undefined';
 const loadEl = document.getElementById('load'), busyEl = document.getElementById('busy');
 let walking = null, busy = false, walksOn = true;
 let movieBoxed = localStorage.getItem('amatMovieBox') !== 'off';   // a movie walk boxed as a close-up (playMovieBox), else on the drawn walk round it
