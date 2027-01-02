@@ -530,7 +530,7 @@ function loopPace() {
   const key = [PACES, STILL, CORN, cornersOn, steadyOn], P = cyc.PP; if (P && (P.busy || P.key.every((x, i) => x === key[i]))) return P.m;
   const L = cyc.length, m = {}, V = [], len = [], W = [], K = 25; cyc.PP = { key, m, busy: true };
   for (let i = 0; i < L; i++) {
-    const w = walkFor(cyc[i], cyc[(i + 1) % L]), p = w && PACES[w[0].replace(/_73[ps]?$/, '')], l = (w && WJ[w[0]] && WJ[w[0]].len) || 2; W.push(w);
+    const w = walkFor(cyc[i], cyc[(i + 1) % L]), p = w && PACES[w[0].replace(/_73[psa]?$/, '')], l = (w && WJ[w[0]] && WJ[w[0]].len) || 2; W.push(w);
     for (let k = 0; k < K; k++) { const x = (k + 0.5) / K; V.push(p ? Math.log(paceMul(p, w[2] ? 1 - x : x)) : 0); len.push(l / K); }
   }
   if (!cyc.D) { cyc.D = [0]; for (let i = 0; i < L; i++) cyc.D.push(cyc.D[i] + len[i * K] * K); }
@@ -558,7 +558,7 @@ function loopPace() {
   cyc.PP.busy = false; return m;
 }
 function paceOf(id) {                                    // the multipliers along a walk, or along a corner from the walks it joins; null for none
-  const e = WJ[id], q = glideOn && cyc && loopPace()[id]; if (q) return q; if (!e || !e.key) return PACES[id.replace(/_73[ps]?$/, '')] || null;
+  const e = WJ[id], q = glideOn && cyc && loopPace()[id]; if (q) return q; if (!e || !e.key) return PACES[id.replace(/_73[psa]?$/, '')] || null;
   const [a, n, b] = e.key.split('>'), wa = walkFor(a, n), wb = walkFor(n, b), pa = wa && paceOf(wa[0]), pb = wb && paceOf(wb[0]); if (!pa || !pb) return null;
   const m0 = paceMul(wa[2] ? [...pa].reverse() : pa, e.fin), m1 = paceMul(wb[2] ? [...pb].reverse() : pb, e.fout); return [m0, m1];
 }
@@ -568,7 +568,7 @@ let VFPS = +(localStorage.getItem('amatWalkSpeed') || 20); if (VFPS === 24) VFPS
 // the two frames on show to the moment between them. On for every walk and corner since 26 December 2026.
 const QS = new URLSearchParams(location.search), FLOW_ON = QS.get('flow') !== 'off', FLOW_SHUTTER = +(QS.get('flow') || 0) || 0;   // Glide's in-between pictures by the measured motion (?flow=off: whole frames only; ?flow=60: blurred along the motion over 1/60 s)
 const GLIDE_BLUR = QS.has('blur');                        // the blur of the turn and the travel, off since the maintainer, 26 December 2026: "a lot of ghosting and juddering, maybe motion blur isn't the right move"
-const flowId = id => id.replace(/_73[ps]$/, '_73'), hasFlow = id => !!(flowList && flowList[flowId(id)]);   // a phone copy has its walk's
+const flowId = id => id.replace(/_73[psa]$/, '_73'), hasFlow = id => !!(flowList && flowList[flowId(id)]);   // a phone copy has its walk's
 const FLOWB = window.AMAT_FLOW !== undefined ? window.AMAT_FLOW : MEDIA + 'walks/';
 const FLOWS = new Map(); let flowList = null;   // at most 20 atlases (7 MB of the GPU's memory each), as the page has at most 16 walks loaded
 if (FLOW_ON) fetch(FLOWB + 'flow.json').then(r => r.ok ? r.json() : {}).then(j => { flowList = j; for (const id of [...inflight, ...queue.map(q => q.id), ...SRC.keys()]) flowFor(id); }, () => { flowList = {}; });
@@ -576,12 +576,12 @@ if (FLOW_ON) fetch(FLOWB + 'flow.json').then(r => r.ok ? r.json() : {}).then(j =
 let WN = WJ; const WNready = Promise.resolve();
 const wn = id => (WN[id] && WN[id].n) || N;                     // RING: frames decoded and on the card at once (the one on show, those ahead)
 // The still sea (?sea; a trial on the bridge walk, 31 December 2026): walks/sea.json lists the walks with a second video
-// whose waves are taken out (<id>_73s) and a picture of the water in each of its frames (walks/<id>_sea.png). The walk's
+// whose waves are taken out (<id>_73a averaged, <id>_73s one still picture) and a picture of the water in each of its frames (walks/<id>_sea.png). The walk's
 // shader draws the game's own ripple on that water, with the nodes' settings and clock, so it goes on unbroken from a
 // node through the walk to the next node. Without ?sea nothing here is used.
-const SEA_QS = QS.has('sea'), SEAT = new Map(); let STILLSEA = {}, seaOn = SEA_QS, seaTest = null;
+const SEA_QS = QS.has('sea'), SEAT = new Map(); let STILLSEA = {}, seaOn = SEA_QS ? (QS.get('sea') === 'still' ? 's' : 'a') : '', seaTest = null;
 function seaTex(vid) {                                    // a still-sea walk's entry, once its picture of the water is loaded
-  const id = /_73s$/.test(vid) ? vid.slice(0, -4) : null, e = id && STILLSEA[id]; if (!e) return null;
+  const id = /_73[sa]$/.test(vid) ? vid.slice(0, -4) : null, e = id && STILLSEA[id]; if (!e) return null;
   if (!SEAT.has(id)) { const s = { ...e, tex: null }; SEAT.set(id, s); new THREE.TextureLoader().load(MEDIA + `walks/${id}_sea.png?l=${e.length}`, t => { t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; s.tex = t; }); }
   return SEAT.get(id).tex ? SEAT.get(id) : null;
 }
@@ -1648,7 +1648,7 @@ function drawMap() {
       if (!s.to) continue; const b = posOf(String(num(s.to))); if (!b) continue;
       const [x1, y1] = toMap(a, w, h), [x2, y2] = toMap(b, w, h);
       const rd = !s.kind.startsWith('zip') && walkFor(n, s.to);   // a rendered walk: green and thicker; gold with its 73-frame version too (7 December 2026)
-      const both = rd && CMP && CMP.walks[rd[0].replace(/_73[ps]?$/, '')];
+      const both = rd && CMP && CMP.walks[rd[0].replace(/_73[psa]?$/, '')];
       c.strokeStyle = s.kind.startsWith('zip') ? 'rgba(64,192,255,.55)' : both ? 'rgba(255,196,40,.95)' : rd ? 'rgba(80,235,120,.95)' : 'rgba(200,200,200,.3)';
       c.setLineDash(s.kind.startsWith('zip') ? [4, 3] : []); c.lineWidth = rd ? 2.5 : 1;
       c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
@@ -2360,7 +2360,7 @@ if (BOB) fetch('still.bin?ch=4', { cache: 'no-cache' }).then(r => r.ok ? r.array
 const bobHead = id => { if (WJ[id].key) return WJ[id].h; const w = WALKVIDS.find(w => w[0] === id); return w ? w[3] : 0; };   // a clip's heading
 // the picture's place, down, right and round, at a clip's frame f, looking along heading y
 function bobOf(id, f, y) {
-  const s = STILL && STILL[id.replace(/_73[ps]$/, '_73')], e = WJ[id]; if (!s || !e) return null;
+  const s = STILL && STILL[id.replace(/_73[psa]$/, '_73')], e = WJ[id]; if (!s || !e) return null;
   const n = s[0][0].length, k = Math.max(0, Math.min(n - 2, Math.floor(f))), x = Math.max(0, Math.min(1, f - k)), g = (((y - bobHead(id)) % 360 + 360) % 360) / 360 * s.length, a = Math.floor(g) % s.length, z = g - Math.floor(g), b = (a + 1) % s.length;
   return s[a].map((_, q) => (1 - z) * (s[a][q][k] + x * (s[a][q][k + 1] - s[a][q][k])) + z * (s[b][q][k] + x * (s[b][q][k + 1] - s[b][q][k])));
 }
@@ -3113,7 +3113,7 @@ function vwSkeleton() {
   const rank = { plain: 0, walk: 1, both: 2, zip: 0 }, pairs = new Map();
   for (const [n, spots] of Object.entries(NODES)) for (const sp of spots) {
     if (!sp.to || sp.to === n || !at[n] || !at[sp.to]) continue;
-    const zip = sp.kind.startsWith('zip'), rd = !zip && walkFor(n, sp.to), both = rd && CMP && CMP.walks[rd[0].replace(/_73[ps]?$/, '')];
+    const zip = sp.kind.startsWith('zip'), rd = !zip && walkFor(n, sp.to), both = rd && CMP && CMP.walks[rd[0].replace(/_73[psa]?$/, '')];
     const k = zip ? 'zip' : both ? 'both' : rd ? 'walk' : 'plain', pk = [n, sp.to].sort().join(' ') + (zip ? ' zip' : '');
     if (!pairs.has(pk) || rank[k] > rank[pairs.get(pk).k]) pairs.set(pk, { a: at[n], b: at[sp.to], k });
   }
@@ -3399,16 +3399,16 @@ fetch(MEDIA + 'walks/corners.json', { cache: 'no-cache' }).then(r => r.ok ? r.js
 function useVersions() {
   if (!CMP) return; const b = cmpOn || glideOn, lite = b && PHONE;   // a phone takes the lighter copies whenever it plays the 73-frame walks
   for (const v of WALKVIDS) {
-    const base = /_73s$/.test(v[0]) ? v[0].slice(0, -4) : v[0].endsWith(CMP.suffix + 'p') ? v[0].slice(0, -CMP.suffix.length - 1) : v[0].endsWith(CMP.suffix) ? v[0].slice(0, -CMP.suffix.length) : v[0];
-    const e = CMP.walks[base]; if (e) v[0] = b ? base + CMP.suffix + (seaOn && WJ[base + '_73s'] ? 's' : lite && e.pl ? 'p' : '') : base;
+    const base = /_73[sa]$/.test(v[0]) ? v[0].slice(0, -4) : v[0].endsWith(CMP.suffix + 'p') ? v[0].slice(0, -CMP.suffix.length - 1) : v[0].endsWith(CMP.suffix) ? v[0].slice(0, -CMP.suffix.length) : v[0];
+    const e = CMP.walks[base]; if (e) v[0] = b ? base + CMP.suffix + (seaOn && WJ[base + '_73' + seaOn] ? seaOn : lite && e.pl ? 'p' : '') : base;
   }
   showCmp(); if (here) prioritise(here);
 }
 if (SEA_QS) fetch(MEDIA + 'walks/sea.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => {   // the still sea (see seaTex)
-  const sb = document.getElementById('seabtn'), show = () => { sb.textContent = 'Sea on the bridge walk: ' + (seaOn ? 'still, with the game’s ripple' : 'as rendered'); };
+  const sb = document.getElementById('seabtn'), show = () => { sb.textContent = 'Sea on the bridge walk: ' + ({ a: 'averaged, with the game’s ripple', s: 'one still picture, with the game’s ripple' }[seaOn] || 'as rendered'); };
   const put = () => { if (!CMP) { setTimeout(put, 100); return; }
-    STILLSEA = j; for (const id in STILLSEA) if (WJ[id + '_73']) { WJ[id + '_73s'] = { ...WJ[id + '_73'], length: STILLSEA[id].length }; seaTex(id + '_73s'); }
-    sb.style.display = ''; sb.onclick = () => { seaOn = !seaOn; show(); useVersions(); }; show(); useVersions(); };
+    STILLSEA = j; for (const id in STILLSEA) if (WJ[id + '_73']) { WJ[id + '_73s'] = { ...WJ[id + '_73'], length: STILLSEA[id].length }; if (STILLSEA[id].calm) WJ[id + '_73a'] = { ...WJ[id + '_73'], length: STILLSEA[id].calm }; seaTex(id + '_73s'); }
+    sb.style.display = ''; sb.onclick = () => { seaOn = { a: 's', s: '' }[seaOn] ?? 'a'; show(); useVersions(); }; show(); useVersions(); };
   put();
 }).catch(() => {});
 function setCmp(b) { cmpOn = b; useVersions(); }
