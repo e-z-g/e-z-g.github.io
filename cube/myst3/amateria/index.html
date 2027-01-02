@@ -60,7 +60,7 @@
   <button id="steadybtn" title="While gliding, a steady camera in a fixed 16:9 frame: the turns planned over the whole loop, slow and early, the view leaning gently into them and about 100 degrees across">Steady 16:9: off</button>
   <button id="lookbtn" title="Guided: auto-walk turns the view to each next walk, and a movie turns it to where it plays and follows a ride. Free: the view stays where you drag it, a movie playing where it lies in the room">Camera: free</button>
   <button id="ratebtn" title="How fast you walk: very fast (2.2 eye heights a second), fast (1.6), medium (0.9), slow (0.7); every frame of a walk is shown for a time in proportion to its step, so the speed holds through each walk">Walk speed: medium</button>
-  <button id="seabtn" style="display:none" title="The bridge walk with its waves taken out and the game's ripple drawn on the water, or as it was rendered (a trial, with ?sea in the address)">Sea</button>
+  <button id="seabtn" style="display:none" title="The walks from MACA 1 to MAIS 4 with their waves taken out and the game's ripple drawn on the water, or as they were rendered (a trial, with ?sea in the address)">Sea</button>
   <button id="cmpbtn" style="display:none" title="The walks listed in walks/compare.json played in their other version, or their own">Compare</button>
   <h4>Sound</h4>
   <button id="ausndbtn" title="The game's own sounds: each place's ambience, and the age's music">Sound: on</button>
@@ -582,7 +582,7 @@ const wn = id => (WN[id] && WN[id].n) || N;                     // RING: frames 
 const SEA_QS = QS.has('sea'), SEAT = new Map(); let STILLSEA = {}, seaOn = SEA_QS ? (QS.get('sea') === 'still' ? 's' : 'a') : '', seaTest = null;
 function seaTex(vid) {                                    // a still-sea walk's entry, once its picture of the water is loaded
   const id = /_73[sa]$/.test(vid) ? vid.slice(0, -4) : null, e = id && STILLSEA[id]; if (!e) return null;
-  if (!SEAT.has(id)) { const s = { ...e, tex: null }; SEAT.set(id, s); new THREE.TextureLoader().load(MEDIA + `walks/${id}_sea.png?l=${e.length}`, t => { t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; s.tex = t; }); }
+  if (!SEAT.has(id)) { const s = { ...e, tex: null }; SEAT.set(id, s); new THREE.TextureLoader().load(MEDIA + `walks/${id}_sea.png?l=${e.calm || e.length}`, t => { t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; s.tex = t; }); }
   return SEAT.get(id).tex ? SEAT.get(id) : null;
 }
 const CLOSEUPS = {};
@@ -3405,9 +3405,9 @@ function useVersions() {
   showCmp(); if (here) prioritise(here);
 }
 if (SEA_QS) fetch(MEDIA + 'walks/sea.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).then(j => {   // the still sea (see seaTex)
-  const sb = document.getElementById('seabtn'), show = () => { sb.textContent = 'Sea on the bridge walk: ' + ({ a: 'averaged, with the game’s ripple', s: 'one still picture, with the game’s ripple' }[seaOn] || 'as rendered'); };
+  const sb = document.getElementById('seabtn'), show = () => { sb.textContent = 'Sea on the trial walks: ' + ({ a: 'averaged, with the game’s ripple', s: 'one still picture (the bridge only), with the game’s ripple' }[seaOn] || 'as rendered'); };
   const put = () => { if (!CMP) { setTimeout(put, 100); return; }
-    STILLSEA = j; for (const id in STILLSEA) if (WJ[id + '_73']) { WJ[id + '_73s'] = { ...WJ[id + '_73'], length: STILLSEA[id].length }; if (STILLSEA[id].calm) WJ[id + '_73a'] = { ...WJ[id + '_73'], length: STILLSEA[id].calm }; seaTex(id + '_73s'); }
+    STILLSEA = j; for (const id in STILLSEA) if (WJ[id + '_73']) { if (STILLSEA[id].length) WJ[id + '_73s'] = { ...WJ[id + '_73'], length: STILLSEA[id].length }; if (STILLSEA[id].calm) WJ[id + '_73a'] = { ...WJ[id + '_73'], length: STILLSEA[id].calm }; seaTex(id + '_73s'); }
     sb.style.display = ''; sb.onclick = () => { seaOn = { a: 's', s: '' }[seaOn] ?? 'a'; show(); useVersions(); }; show(); useVersions(); };
   put();
 }).catch(() => {});
